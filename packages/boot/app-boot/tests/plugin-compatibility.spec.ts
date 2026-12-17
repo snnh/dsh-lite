@@ -205,6 +205,17 @@ describe('exact-version exemptions', () => {
   it('does not produce issues for compatible exempted plugins', () => {
     expect(evaluatePluginCompatibility({ ...identity, peerDependencies: { '@deepseek-ai/dsh': '*' } }, exemptions, runtime)).toBeUndefined()
   })
+
+  it('applies shipped exemptions only to the exact plugin and runtime version', () => {
+    const shipped = {
+      name: '@snnh/dsh-llm-service-lite',
+      version: '0.5.1',
+      peerDependencies: { '@deepseek-ai/dsh-attachment': '0.3.0-rc.1' },
+    }
+    expect(evaluatePluginCompatibility(shipped, {}, '0.3.0-rc.3')?.exempted).toBe(true)
+    expect(evaluatePluginCompatibility({ ...shipped, version: '0.5.2' }, {}, '0.3.0-rc.3')?.exempted).toBe(false)
+    expect(evaluatePluginCompatibility(shipped, {}, '0.3.0-rc.4')?.exempted).toBe(false)
+  })
 })
 
 describe('compatibility warning', () => {

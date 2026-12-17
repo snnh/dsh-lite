@@ -129,6 +129,8 @@ minimumReleaseAgeExclude:
   # Desktop packaging requires this Electron fingerprint with node-addon-require-builtin 0.1.10.
   - electron@44.11.5
   # Stagehand 4.4.0 carries the reviewed zod 4.6.6 pin; install it without the release-age wait.
+  # The default Web profile consumes the snnh llm-service-lite plugin directly without waiting out the window.
+  - '@snnh/dsh-llm-service-lite@0.5.1'
   - '@browserbasehq/stagehand@4.4.0'
 patchedDependencies:
   '@botiverse/oar@0.67.0': patches/@botiverse__oar@0.67.0.patch

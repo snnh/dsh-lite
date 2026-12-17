@@ -4,6 +4,16 @@ import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import semver from 'semver'
 
+/**
+ * Exact plugin/runtime exemptions for bundles the installation ships in a default profile whose declared dsh
+ * requirements predate this runtime. The key is the exact `package@version`; the values are the exact runtime
+ * versions the installation admits it on.
+ */
+export const SHIPPED_PLUGIN_VERSION_EXEMPTIONS: Readonly<Record<string, readonly string[]>> = {
+  // The default Web profile mounts this community plugin; its peers name 0.3.0-rc.1 while this runtime is 0.3.0-rc.3.
+  '@snnh/dsh-llm-service-lite@0.5.1': ['0.3.0-rc.3'],
+}
+
 /** Unmet dsh requirements and the exact plugin/runtime exemption decision. */
 export interface PluginCompatibility {
   name: string
@@ -96,8 +106,10 @@ export function evaluatePluginCompatibility(
   const name = identityField(fields, 'name')
   const version = identityField(fields, 'version')
   const key = `${name}@${version}`
-  const exemptedVersions = Object.hasOwn(exemptions, key) ? exemptions[key] : undefined
-  const exempted = exemptedVersions?.includes(runtimeVersion) === true
+  const profileExemptions = Object.hasOwn(exemptions, key) ? exemptions[key] : []
+  const shippedExemptions = Object.hasOwn(SHIPPED_PLUGIN_VERSION_EXEMPTIONS, key)
+    ? SHIPPED_PLUGIN_VERSION_EXEMPTIONS[key] : []
+  const exempted = profileExemptions?.includes(runtimeVersion) === true || shippedExemptions?.includes(runtimeVersion) === true
   return { name, version, runtimeVersion, requirements, exempted }
 }
 
