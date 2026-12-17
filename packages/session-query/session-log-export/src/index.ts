@@ -1,4 +1,4 @@
-/** Session export command and Host-owned ZIP download and Markdown copy routes. */
+/** Session export command and Host-owned ZIP download, Markdown copy, and HTML share-page routes. */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { CommandDefinitionId } from '@deepseek-ai/dsh-commands/types'
@@ -18,7 +18,12 @@ import {
   type SessionLogExportReady,
 } from './archive.ts'
 import { formatSessionMarkdown } from './markdown.ts'
-import { SESSION_LOG_EXPORT_PATH, SESSION_MARKDOWN_EXPORT_PATH } from './routes.ts'
+import { formatSessionHtml, sessionHtmlFilename } from './html.ts'
+import {
+  SESSION_HTML_EXPORT_PATH,
+  SESSION_LOG_EXPORT_PATH,
+  SESSION_MARKDOWN_EXPORT_PATH,
+} from './routes.ts'
 
 export {
   DEFAULT_SESSION_LOG_COMPRESSION_LEVEL,
@@ -73,7 +78,7 @@ const REQUESTED: CommandResult = {
 }
 
 /**
- * Register the `/export` command and authenticated ZIP download and Markdown copy routes.
+ * Register the `/export` command and authenticated ZIP download, Markdown copy, and HTML share-page routes.
  * @param ctx - Host context carrying the human-command registry.
  * @param config - resolved compression policy.
  */
@@ -112,10 +117,21 @@ export function apply(ctx: Context, config: Config = {}): void {
       return new Response(null, { status: response.status, headers: response.headers })
     },
   })
+  connectionOf(ctx).fetch.register({
+    path: SESSION_HTML_EXPORT_PATH,
+    methods: ['GET', 'HEAD'],
+    requestBody: 'buffered',
+    fetch: async (request) => {
+      const response = await sessionHtmlResponse(ctx, request)
+      if (request.method === 'GET') return response
+      await response.body?.cancel()
+      return new Response(null, { status: response.status, headers: response.headers })
+    },
+  })
 }
 
 function connectionOf(ctx: Context): SessionLogConnection {
-  return Reflect.get(ctx, 'connection') as SessionLogConnection
+  return Reflect.get(ctx, 'connection')
 }
 
 /**
@@ -168,6 +184,56 @@ function isSessionNotFound(error: unknown): boolean {
   return error instanceof Error
     && 'code' in error
     && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
+}
+
+/**
+ * Produce one self-contained HTML share page from the Session's current active
+ * surface. Body events come from `sessionQuery.readSurface` (current surface only,
+ * so compacted shadowed messages are absent) and the latest title comes from
+ * `sessionQuery.readTitle`; an absent or unsupported `lang` falls back to English.
+ * The read is a detached export observation: it creates no Agent, retains no
+ * Session, and writes no Session data. Abort is observed before and after each
+ * read; session-query surface reads have no cancellation parameter.
+ * @param ctx - host context carrying Connection and session-query.
+ * @param request - authenticated Fetch request with a required `sessionId` and optional `lang` query.
+ * @returns the HTML response with an attachment filename, or a sanitized status for invalid, missing, or unavailable reads.
+ */
+async function sessionHtmlResponse(ctx: Context, request: Request): Promise<Response> {
+  const url = new URL(request.url)
+  const sessionIdValue = url.searchParams.get('sessionId')
+  if (sessionIdValue === null || sessionIdValue.length === 0) {
+    return new Response('missing or invalid sessionId query parameter', { status: 400 })
+  }
+  const sessionQuery = ctx.get('sessionQuery')
+  if (sessionQuery === undefined) {
+    return new Response('session html export is unavailable: missing session-query service', { status: 500 })
+  }
+  const sessionId = brandString<SessionId>(sessionIdValue)
+  try {
+    request.signal.throwIfAborted()
+    const surface = await sessionQuery.readSurface(sessionId)
+    request.signal.throwIfAborted()
+    const title = await sessionQuery.readTitle(sessionId, request.signal)
+    request.signal.throwIfAborted()
+    const html = formatSessionHtml(surface.events, {
+      lang: url.searchParams.get('lang'),
+      title: title?.title,
+      sessionId,
+      createdAt: surface.session.createdAt,
+    })
+    return new Response(html, {
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'content-disposition': `attachment; filename="${sessionHtmlFilename(sessionId)}"`,
+      },
+    })
+  } catch (error: unknown) {
+    request.signal.throwIfAborted()
+    if (isSessionNotFound(error)) return new Response('session not found', { status: 404 })
+    // Every other failure stays opaque: the message may carry absolute host
+    // paths into the browser error report.
+    return new Response('session html export failed to read the stored log', { status: 500 })
+  }
 }
 
 async function sessionLogExportResponse(

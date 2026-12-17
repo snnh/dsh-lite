@@ -37,8 +37,14 @@ describe('session-log-download real Loader composition', () => {
 
     context = new Context()
     context.baseUrl = pathToFileURL(root).href + '/'
+    const registeredRoutes: string[] = []
     context.provide('connection', {
-      fetch: { register: () => () => Promise.resolve() },
+      fetch: {
+        register: (route: { readonly path: string }) => {
+          registeredRoutes.push(route.path)
+          return () => Promise.resolve()
+        },
+      },
     } as never)
     await context.plugin(Loader)
     context.loader.builtins.include = Include
@@ -70,6 +76,7 @@ describe('session-log-download real Loader composition', () => {
       definitionId: '@deepseek-ai/dsh-session-log-export',
       name: 'export', description: 'Download this Session log as a ZIP archive',
     })
+    expect(registeredRoutes).toEqual(['/api/session.export', '/api/session.markdown', '/api/session.html'])
     const execution = await context.commands.execute(agent, '/export', [], new AbortController().signal)
     expect(execution?.result).toEqual({ kind: 'success', text: 'Session log download requested.' })
     expect(session.snapshotEvents().map(event => event.type)).toEqual(['command/run', 'command/done'])

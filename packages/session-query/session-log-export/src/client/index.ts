@@ -1,4 +1,4 @@
-/** Browser plugin owning ZIP download and Markdown copy state, plus feedback controls. */
+/** Browser plugin owning ZIP download, Markdown copy, and HTML download state, plus feedback controls. */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -9,11 +9,13 @@ import type {} from '@deepseek-ai/dsh-client-ui-message-feedback/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import { IconCopyOutlineRegular, IconDownloadOutlineRegular, IconPaperPlaneOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { IconCopyOutlineRegular, IconDownloadOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { SessionLogDownloadController } from './controller.ts'
 import { SessionMarkdownCopyController } from './copy-controller.ts'
+import { SessionHtmlDownloadController } from './html-controller.ts'
 import { SessionMarkdownCopyToast, type SessionMarkdownCopyToastInjected } from './CopyToast.tsx'
 import { SessionLogDownloadDialog, type SessionLogDownloadDialogInjected } from './Dialog.tsx'
+import { SessionHtmlDownloadToast, type SessionHtmlDownloadToastInjected } from './HtmlDownloadToast.tsx'
 import { en, ja, es, fr, de, ru, pt, NS, zh, type SessionLogDownloadKey } from './locales.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -34,15 +36,18 @@ export const inject = ['slots', 'locale', 'contextMenus']
 
 /**
  * Provide the download controller and mount its modal, the Markdown copy
- * controller and its root toast, and the shared Session menu actions.
+ * controller and its root toast, the HTML download controller and its failure
+ * toast, and the shared Session menu actions.
  * @param ctx - browser context carrying slots and locale services.
  */
 export function apply(ctx: ClientContext): void {
   const controller = new SessionLogDownloadController()
   const copyController = new SessionMarkdownCopyController()
+  const htmlController = new SessionHtmlDownloadController()
   ctx.provide('sessionLogDownload', controller)
   ctx.effect(() => async () => { await controller.dispose() }, 'session-log-download: browser download lifecycle')
   ctx.effect(() => async () => { await copyController.dispose() }, 'session-log-download: browser Markdown copy lifecycle')
+  ctx.effect(() => async () => { await htmlController.dispose() }, 'session-log-download: browser HTML download lifecycle')
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'session-log-download: browser dictionaries')
   const feedbackAvailable = createSnapshotStore(false)
   ctx.inject(['feedbackUi'], (scope: ClientContext) => {
@@ -56,18 +61,22 @@ export function apply(ctx: ClientContext): void {
     for (const [key, Icon] of Object.entries({
       'session-log-download.copy': IconCopyOutlineRegular,
       'session-log-download.download': IconDownloadOutlineRegular,
+      'session-log-download.html': IconGlobeOutlineRegular,
       'session-log-download.feedback': IconPaperPlaneOutlineRegular,
     })) yield ctx.slots.register({ name: 'contextMenu.icon', key }, Icon)
   })
   ctx.effect(() => ctx.contextMenus.register({
     id: 'session-log-download.export', target: 'sessionHeader', order: 100,
-    observe: () => [controller.store, copyController.store, ctx.locale],
+    observe: () => [controller.store, copyController.store, htmlController.store, ctx.locale],
     resolve: ({ sessionId }) => [
       { id: 'copy', label: t('menu.copyMarkdown'), icon: { key: 'session-log-download.copy' },
         disabled: copyController.store.getSnapshot().copying, run: () => copyController.copy(sessionId) },
       { id: 'download', label: t('menu.download'), icon: { key: 'session-log-download.download' },
         disabled: controller.store.getSnapshot().bySession[sessionId]?.status === 'downloading',
         run: () => controller.download(sessionId) },
+      { id: 'download-html', label: t('menu.downloadHtml'), icon: { key: 'session-log-download.html' },
+        disabled: htmlController.store.getSnapshot().bySession[sessionId]?.status === 'downloading',
+        run: () => htmlController.download(sessionId, ctx.locale.getSnapshot().active) },
     ],
   }), 'session-log-download: Header exports')
   ctx.effect(() => ctx.contextMenus.register({
@@ -91,6 +100,15 @@ export function apply(ctx: ClientContext): void {
       dismiss: () => { copyController.dismiss() },
     }),
   }, SessionMarkdownCopyToast))
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'session-log-download.html-toast',
+    locale: NS,
+    inject: (): SessionHtmlDownloadToastInjected => ({
+      hooks: { sessionHtmlDownload: htmlController.store },
+      dismiss: () => { htmlController.dismiss() },
+    }),
+  }, SessionHtmlDownloadToast))
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay',
     id: 'session-log-download',

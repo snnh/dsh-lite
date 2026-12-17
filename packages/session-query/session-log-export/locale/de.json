@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Export des Sitzungsprotokolls",
-    "description": "Bietet Befehle zum Exportieren von Sitzungsprotokollen und Downloadfunktionen."
+    "description": "Exportieren Sie die aktuelle Unterhaltung einer Sitzung als eigenständige HTML-Seite, laden Sie das vollständige Protokoll als ZIP-Archiv herunter oder kopieren Sie es als Markdown."
   }
 }

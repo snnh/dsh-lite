@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Exportação de log de sessão",
-    "description": "Fornece comandos de exportação de log de sessão e funções de download."
+    "description": "Exporte a conversa atual de uma sessão como uma página HTML autônoma, baixe o registro completo como arquivo ZIP ou copie-o como Markdown."
   }
 }

@@ -15,3 +15,9 @@ export const SESSION_MARKDOWN_EXPORT_PATH = '/api/session.markdown'
 
 /** Browser-relative form of {@link SESSION_MARKDOWN_EXPORT_PATH}. */
 export const SESSION_MARKDOWN_EXPORT_ROUTE = SESSION_MARKDOWN_EXPORT_PATH.slice(1)
+
+/** Absolute registration path for the self-contained HTML share-page route. */
+export const SESSION_HTML_EXPORT_PATH = '/api/session.html'
+
+/** Browser-relative form of {@link SESSION_HTML_EXPORT_PATH}. */
+export const SESSION_HTML_EXPORT_ROUTE = SESSION_HTML_EXPORT_PATH.slice(1)

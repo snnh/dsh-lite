@@ -8,8 +8,10 @@
   "files": [
     "src/client/CopyToast.tsx",
     "src/client/Dialog.tsx",
+    "src/client/HtmlDownloadToast.tsx",
     "src/client/controller.ts",
     "src/client/copy-controller.ts",
+    "src/client/html-controller.ts",
     "src/client/index.ts",
     "src/client/locales.ts",
     "src/routes.ts"

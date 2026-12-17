@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-session-log-export",
-  "description": "Web Session-log ZIP export and Session Markdown copy",
+  "description": "Web Session export: self-contained HTML share page, ZIP download, and Markdown copy",
   "version": "0.3.0-rc.3",
   "publishConfig": {
     "access": "public"

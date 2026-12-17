@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Exportation du journal de session",
-    "description": "Fournit des commandes d’exportation de journaux de session et des fonctions de téléchargement."
+    "description": "Exportez la conversation actuelle d’une session sous forme de page HTML autonome, téléchargez son journal complet en archive ZIP ou copiez-le en Markdown."
   }
 }

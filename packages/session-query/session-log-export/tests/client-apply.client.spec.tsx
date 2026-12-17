@@ -9,7 +9,9 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { SessionMarkdownCopyToast } from '../src/client/CopyToast.tsx'
 import type { SessionMarkdownCopyToastInjected } from '../src/client/CopyToast.tsx'
 import { SessionLogDownloadDialog, type SessionLogDownloadDialogInjected } from '../src/client/Dialog.tsx'
+import { SessionHtmlDownloadToast, type SessionHtmlDownloadToastInjected } from '../src/client/HtmlDownloadToast.tsx'
 import { apply, inject } from '../src/client/index.ts'
+import { zh } from '../src/client/locales.ts'
 
 const SID = 'session-export-apply' as SessionId
 
@@ -59,20 +61,25 @@ describe('session-log-download browser plugin', () => {
   it('follows feedback plugin availability without adding Header actions to Session context menus', async () => {
     const b = await bench()
     const menu = b.menu()
-    expect(menu.source.getSnapshot().map(row => row.label)).toEqual(['Copy Session as Markdown', 'Download session log'])
+    expect(menu.source.getSnapshot().map(row => row.label)).toEqual([
+      'Copy Session as Markdown', 'Download session log', 'Download session as HTML',
+    ])
+    expect(b.slots.entries('contextMenu.icon').map(entry => entry.options.key)).toContain('session-log-download.html')
     const openSession = vi.fn()
     const feedback = b.ctx.plugin((ctx) => { ctx.provide('feedbackUi', { openSession }) })
     await feedback.await()
-    await vi.waitFor(() => { expect(menu.source.getSnapshot().map(row => row.label)).toEqual(['Copy Session as Markdown', 'Download session log', 'Feedback']) })
+    await vi.waitFor(() => { expect(menu.source.getSnapshot().map(row => row.label)).toEqual([
+      'Copy Session as Markdown', 'Download session log', 'Download session as HTML', 'Feedback',
+    ]) })
     b.menu().select('session-log-download.feedback/feedback')
     expect(openSession).toHaveBeenCalledWith(SID)
     await feedback.dispose()
-    await vi.waitFor(() => { expect(menu.source.getSnapshot()).toHaveLength(2) })
+    await vi.waitFor(() => { expect(menu.source.getSnapshot()).toHaveLength(3) })
     const session = b.registry.resolve({ kind: 'session', value: { sessionId: SID, displayTitle: 'Captured' } })
     expect(session.source.getSnapshot()).toEqual([])
     const reloaded = b.ctx.plugin((ctx) => { ctx.provide('feedbackUi', { openSession }) })
     await reloaded.await()
-    await vi.waitFor(() => { expect(menu.source.getSnapshot()).toHaveLength(3) })
+    await vi.waitFor(() => { expect(menu.source.getSnapshot()).toHaveLength(4) })
     b.menu().select('session-log-download.feedback/feedback')
     expect(openSession).toHaveBeenCalledTimes(2)
     await b.fiber.dispose()
@@ -104,6 +111,11 @@ describe('session-log-download browser plugin', () => {
     overlayInjected.dismiss()
     expect(overlayInjected.hooks.sessionMarkdownCopy.getSnapshot().notice).toBeNull()
 
+    const htmlOverlay = b.slots.entries('shell.overlay').find(row => row.options.id === 'session-log-download.html-toast')
+    expect(htmlOverlay?.component).toBe(SessionHtmlDownloadToast)
+    const htmlInjected = injectedOf(htmlOverlay) as SessionHtmlDownloadToastInjected
+    expect(htmlInjected.hooks.sessionHtmlDownload.getSnapshot().notice).toBeNull()
+
     const retained = b.menu()
     await b.fiber.dispose()
     expect(retained.source.getSnapshot()).toEqual([])
@@ -114,8 +126,13 @@ describe('session-log-download browser plugin', () => {
   })
 
   it('updates only occupied export rows and keeps feedback available during downloads and copy', async () => {
-    const download = Promise.withResolvers<Response>(), copy = Promise.withResolvers<Response>()
-    const fetcher = vi.fn((input: string | URL) => String(input).includes('session.markdown') ? copy.promise : download.promise)
+    const download = Promise.withResolvers<Response>(), copy = Promise.withResolvers<Response>(), html = Promise.withResolvers<Response>()
+    const fetcher = vi.fn((input: string | URL) => {
+      const route = String(input)
+      if (route.includes('session.markdown')) return copy.promise
+      if (route.includes('session.html')) return html.promise
+      return download.promise
+    })
     vi.stubGlobal('fetch', fetcher)
     const b = await bench()
     const feedback = b.ctx.plugin((ctx) => { ctx.provide('feedbackUi', { openSession: vi.fn() }) })
@@ -123,23 +140,80 @@ describe('session-log-download browser plugin', () => {
     const menu = b.menu()
     b.menu().select('session-log-download.export/download')
     expect(menu.source.getSnapshot().map(row => [row.label, row.disabled === true])).toEqual([
-      ['Copy Session as Markdown', false], ['Download session log', true], ['Feedback', false],
+      ['Copy Session as Markdown', false], ['Download session log', true],
+      ['Download session as HTML', false], ['Feedback', false],
     ])
     b.menu().select('session-log-download.export/download')
     expect(fetcher).toHaveBeenCalledOnce()
     b.menu().select('session-log-download.export/copy')
-    expect(menu.source.getSnapshot().map(row => row.disabled === true)).toEqual([true, true, false])
+    expect(menu.source.getSnapshot().map(row => row.disabled === true)).toEqual([true, true, false, false])
     b.menu().select('session-log-download.export/copy')
     expect(fetcher).toHaveBeenCalledTimes(2)
+    b.menu().select('session-log-download.export/download-html')
+    expect(menu.source.getSnapshot().map(row => row.disabled === true)).toEqual([true, true, true, false])
+    b.menu().select('session-log-download.export/download-html')
+    expect(fetcher).toHaveBeenCalledTimes(3)
     download.resolve(new Response('', { status: 500 }))
     copy.resolve(new Response('', { status: 500 }))
+    html.resolve(new Response('', { status: 500 }))
     await vi.waitFor(() => { expect(menu.source.getSnapshot().every(row => !row.disabled)).toBe(true) })
     expect(b.ctx.sessionLogDownload.store.getSnapshot().bySession[SID]).toMatchObject({ open: true, status: 'error' })
     const face = injectedOf(b.slots.entries('shell.overlay')[0]) as SessionMarkdownCopyToastInjected
     expect(face.hooks.sessionMarkdownCopy.getSnapshot().notice?.kind).toBe('preparationFailed')
+    const htmlFace = injectedOf(b.slots.entries('shell.overlay').find(row => row.options.id === 'session-log-download.html-toast')) as SessionHtmlDownloadToastInjected
+    expect(htmlFace.hooks.sessionHtmlDownload.getSnapshot().notice?.kind).toBe('failed')
     expect(b.failed).not.toHaveBeenCalled()
     b.ctx.locale.setLocale('zh')
     expect(menu.source.getSnapshot()[0]?.label).not.toBe('Copy Session as Markdown')
+    expect(menu.source.getSnapshot()[2]?.label).toBe(zh['menu.downloadHtml'])
+  })
+
+  it('downloads HTML with the click-time locale and reports failures through the root overlay', async () => {
+    const fetcher = vi.fn(async (_input: string | URL, _init?: RequestInit) => new Response('', { status: 500 }))
+    vi.stubGlobal('fetch', fetcher)
+    const b = await bench()
+    b.ctx.locale.setLocale('zh')
+    b.menu().select('session-log-download.export/download-html')
+    await vi.waitFor(() => { expect(fetcher).toHaveBeenCalledOnce() })
+    expect(fetcher.mock.calls[0]?.[0]).toBe(`api/session.html?sessionId=${SID}&lang=zh`)
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ method: 'HEAD' })
+    const htmlFace = injectedOf(b.slots.entries('shell.overlay').find(row => row.options.id === 'session-log-download.html-toast')) as SessionHtmlDownloadToastInjected
+    await vi.waitFor(() => { expect(htmlFace.hooks.sessionHtmlDownload.getSnapshot().notice).toEqual({ kind: 'failed', seq: 1 }) })
+    expect(htmlFace.hooks.sessionHtmlDownload.getSnapshot().bySession[SID]).toEqual({ status: 'error', error: 'Export failed: HTTP 500' })
+    htmlFace.dismiss()
+    expect(htmlFace.hooks.sessionHtmlDownload.getSnapshot().notice).toBeNull()
+    await Promise.resolve()
+
+    b.ctx.locale.setLocale('en')
+    b.menu().select('session-log-download.export/download-html')
+    await vi.waitFor(() => { expect(fetcher).toHaveBeenCalledTimes(2) })
+    expect(fetcher.mock.calls[1]?.[0]).toBe(`api/session.html?sessionId=${SID}&lang=en`)
+    await vi.waitFor(() => { expect(htmlFace.hooks.sessionHtmlDownload.getSnapshot().notice?.seq).toBe(2) })
+  })
+
+  it('aborts a pending HTML preflight when the plugin disposes', async () => {
+    const gate = Promise.withResolvers<Response>()
+    let signal: AbortSignal | undefined
+    const fetcher = vi.fn((_input: string | URL, init?: RequestInit) => {
+      signal = init?.signal ?? undefined
+      return new Promise<Response>((resolve, reject) => {
+        gate.promise.then(resolve, reject)
+        signal?.addEventListener('abort', () => {
+          reject(signal?.reason instanceof Error ? signal.reason : new Error('aborted'))
+        }, { once: true })
+      })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const b = await bench()
+    b.menu().select('session-log-download.export/download-html')
+    await vi.waitFor(() => { expect(fetcher).toHaveBeenCalledOnce() })
+    expect(signal?.aborted).toBe(false)
+    await b.fiber.dispose()
+    expect(signal?.aborted).toBe(true)
+    gate.resolve(new Response('', { status: 200 }))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(b.slots.entries('shell.overlay')).toHaveLength(0)
   })
 
   it('downloads only for an export execution acknowledged by this browser client', async () => {
@@ -171,7 +245,8 @@ describe('session-log-download browser plugin', () => {
     const redeclare = declare(b.slots)
     await Promise.resolve()
     expect(b.slots.entries('conversation.session.header.utilities')).toHaveLength(0)
-    expect(b.slots.entries('shell.overlay')[1]?.component).toBe(SessionLogDownloadDialog)
+    expect(b.slots.entries('shell.overlay')[2]?.component).toBe(SessionLogDownloadDialog)
+    expect(b.slots.entries('shell.overlay')[1]?.component).toBe(SessionHtmlDownloadToast)
     expect(b.slots.entries('shell.overlay')[0]?.component).toBe(SessionMarkdownCopyToast)
     redeclare()
     await b.fiber.dispose()

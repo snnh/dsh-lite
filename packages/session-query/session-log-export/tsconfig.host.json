@@ -7,6 +7,9 @@
   },
   "files": [
     "src/archive.ts",
+    "src/html-locales.ts",
+    "src/html-markdown.ts",
+    "src/html.ts",
     "src/index.ts",
     "src/markdown.ts",
     "src/routes.ts"

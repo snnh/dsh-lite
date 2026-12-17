@@ -1,5 +1,6 @@
 {
   "meta": {
-    "title": "session-log-export"
+    "title": "Session log export",
+    "description": "Export a session's current conversation as a standalone HTML page, download its full log as a ZIP archive, or copy it as Markdown."
   }
 }

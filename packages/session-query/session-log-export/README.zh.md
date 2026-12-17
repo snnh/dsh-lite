@@ -1,5 +1,5 @@
 ---
-description: "Web 会话日志 ZIP 导出与 Markdown 复制：Host 流式传输、认证路由、Session Header 操作与 /export 命令。"
+description: "Web 会话导出：独立 HTML 分享页、ZIP 下载、Markdown 复制、Host 路由、Session Header 操作与 /export 命令。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`dsh-session-log-export` 让 Web 界面导出会话的完整历史。Session Header 的更多操作菜单提供 `复制会话为 Markdown` 与 `下载 Session 日志`；`/export` 斜杠命令也会启动 ZIP 下载。ZIP 包含会话本身、其 subagent（`origin: 'subagent'`）与附件；侧栏对话和保留了父 id 的普通 fork 是独立的对话，不包含在内。本包拥有两条经过认证的 Host 路由、Markdown 记录格式化器以及浏览器控件和反馈。下载目标位置由浏览器选择，剪贴板由浏览器持有。设置与用法在前，随后说明实现细节。
+`dsh-session-log-export` 让 Web 界面导出会话历史。Session Header 的更多操作菜单提供 `复制会话为 Markdown`、`下载 Session 日志` 与 `下载会话为 HTML`；`/export` 斜杠命令也会启动 ZIP 下载。HTML 操作会以当前界面语言保存当前活动表面的独立只读页面。ZIP 包含会话本身、其 subagent（`origin: 'subagent'`）与附件；侧栏对话和保留了父 id 的普通 fork 不包含在内。本包拥有经过认证的 Host 路由、格式化器与浏览器控件；下载目标位置由浏览器选择，剪贴板由浏览器持有。
 
 ## 目录
 
@@ -25,7 +25,7 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-当 Web bundle 需要让用户导出会话日志时使用本包。它需要 Connection、命令注册表、Session 查询与持久化以及附件服务。挂载插件，然后在 Session Header 的更多操作菜单中选择 `复制会话为 Markdown` 或 `下载 Session 日志`，或输入 `/export`；浏览器会复制记录或下载 `dsh-session-<id>.zip`。
+当 Web bundle 需要让用户导出会话日志时使用本包。它需要 Connection、命令注册表、Session 查询与持久化以及附件服务。挂载插件，然后在 Session Header 的更多操作菜单中选择 `复制会话为 Markdown`、`下载 Session 日志` 或 `下载会话为 HTML`，或输入 `/export`；浏览器会复制记录、下载 `dsh-session-<id>.zip` 或下载 `session-<id>.html`。
 
 ### 复制会话为 Markdown
 
@@ -35,11 +35,19 @@ kind: "package-reference"
 
 剪贴板是浏览器范围的唯一目标，因此本插件实例一次只运行一项复制。在支持 `ClipboardItem` 与 `navigator.clipboard.write` 的宿主上，控制器会在点击时请求延迟的 `ClipboardItem` 写入，同时加载文档相对的 `api/session.markdown?sessionId=<id>` 路由；其他宿主在准备完成后回退到共享剪贴板助手。复制进行中到达的请求会加入该操作，并保留第一次点击的 Session。所有 Session Header 菜单在复制操作结束前禁用各自的复制行；无关操作保持可用。成功、准备失败或剪贴板失败通过根 overlay 浮层反馈。释放会中止读取，并阻止后续文本进入由 Promise 提供的 Blob；操作系统已经接受的剪贴板写入无法回滚。
 
-挂载 `ui-message-feedback` 时，同一菜单还提供“反馈”，打开已有的 Session 反馈弹窗。打开或关闭该弹窗不会导出 Session 或提交反馈。反馈入口随反馈插件的可用状态显示；两个导出操作保持独立可用。[`ui-open-in-app`](../../client/ui-open-in-app/README.zh.md) 在下载之后、反馈之前的独立分隔组中贡献应用子菜单。
+挂载 `ui-message-feedback` 时，同一菜单还提供“反馈”，打开已有的 Session 反馈弹窗。打开或关闭该弹窗不会导出 Session 或提交反馈。反馈入口随反馈插件的可用状态显示；三个导出操作保持独立可用。[`ui-open-in-app`](../../client/ui-open-in-app/README.zh.md) 在下载之后、反馈之前的独立分隔组中贡献应用子菜单。
+
+### 下载会话为 HTML
+
+`下载会话为 HTML` 保存一个名为 `session-<safe>.html` 的独立只读 HTML 文件。Host 从一个 `sessionQuery.readSurface` 快照渲染该文件，因此页面按模型历史顺序展示 Session 当前的活动表面：压缩后，被表层替换遮蔽的消息不会出现，也不会作为当前历史重复出现。人类用户文本、assistant 文本与推理内容通过确定性的安全 Markdown 子集渲染：ATX 标题、带换行与空行的段落、可带语言标记的围栏代码块、行内代码、粗体与斜体、无序与有序列表以及引用块；未知语法保持为转义文本，原始 HTML 不会透传，Markdown 链接或图片只保留可读标签或替代文本并丢弃目标与标题，因此页面不生成 `<a>`、`<img>`、`href`、`src` 或媒体元素。推理渲染在闭合 `<details>` 元素内。带参数的工具调用与配对的工具结果使用 `<pre><code>` 块，失败的工具结果带有本地化错误标题与错误原因。system 与 developer 消息以及注入的非人类用户上下文会被省略。最新日志标题来自 `sessionQuery.readTitle`；缺失或空白标题渲染为本地化未命名标题，没有可见消息的 Session 渲染为本地化空状态。日期与计数使用请求语言的 `Intl.DateTimeFormat` 与 `Intl.NumberFormat`，时区为 UTC；图片与文件渲染为带格式化尺寸与字节数的本地化标签，不包含附件字节或 id。
+
+每个 Markdown 渲染叶子与每个其他插值字符串——标题、工具名、参数、结果、附件标签、原始文件名、代码块语言标记以及 Session id meta 属性——都会经过 HTML 转义。Markdown 链接与图片的目标会被丢弃而不是输出，用户文本中的任何 URL 只作为转义文本保留。文档在一个 `<style>` 元素内使用内联 CSS，不包含 `<script>`、外部样式表、链接、图片、框架或远程资源，因此可离线打开且不执行内容。`lang` 查询接受 `en`、`zh`、`ja`、`es`、`fr`、`de`、`ru` 与 `pt`，不区分大小写并按 BCP 47 主语言子标签匹配；缺失、空或不受支持的值回退到英文。文档语言对简体中文使用 `zh-CN`，否则使用匹配到的语言标签。Header 操作在点击时捕获当前界面语言，先向文档相对的 `api/session.html?sessionId=<id>&lang=<locale>` 路由发出 `HEAD` 预检，再把 GET 路由交给浏览器下载管理器。预检进行中时，该菜单行处于禁用状态；同一 Session 的重复点击会加入进行中的操作并保留第一次点击的语言。释放会中止活动预检，并阻止迟到响应启动保存。预检失败会在根 overlay 中显示本地化失败浮层，且不会启动下载。HTML 操作独立于 ZIP 弹窗与 Markdown 复制。
+
+Host 路由 `GET`/`HEAD /api/session.html` 通过 Connection 认证。它要求非空 `sessionId` 查询参数（缺失或为空返回 `400`），并接受可选的 `lang`；缺少 `session-query` 服务返回 `500`。Session 不存在返回 `404` 与 `session not found`；其他表层或标题读取失败返回不泄露 host 路径的已清理 `500`。每次读取前后都会检查中止。响应设置 `content-type: text/html; charset=utf-8` 与 `content-disposition: attachment; filename="session-<safe>.html"`；`HEAD` 返回相同响应头且不带响应体。与 Markdown 复制不同，HTML 页面不包含后端 Session 文件路径。
 
 ### 何时选择
 
-为需要面向用户的会话导出——复制可读的 Markdown 记录与下载 ZIP 归档——的 Web 部署选择它，也适用于已经持有完整已提交逻辑事件快照并需要相同 Markdown 转换的后端调用方。仅需 Host 路径写入时避免使用：浏览器操作把结果留在浏览器中，转换工具不执行 IO。日志从持久化读句柄序列化而来，因此任何已挂载后端都受支持。
+为需要面向用户的会话导出——复制可读的 Markdown 记录、用于离线阅读的独立 HTML 分享页与下载 ZIP 归档——的 Web 部署选择它，也适用于已经持有完整已提交逻辑事件快照并需要相同 Markdown 转换的后端调用方。仅需 Host 路径写入时避免使用：浏览器操作把结果留在浏览器中，转换工具不执行 IO。日志从持久化读句柄序列化而来，因此任何已挂载后端都受支持。
 
 ### 后端转换
 
@@ -54,6 +62,8 @@ export function convertTranscript(events: readonly SessionEvent[], sourcePath?: 
 }
 ```
 
+包的 `src/html.ts` 模块还导出 `formatSessionHtml(events, options?)`：面向已经持有 `sessionQuery.readSurface` 活动表层事件调用方的纯后端渲染器。`options` 接受 `lang`、`title`、`sessionId` 与 `createdAt`；函数返回一个以恰好一个换行结尾的完整独立 HTML 文档，不执行 IO、不启动插件或 Session，也不修改事件。不受支持的 `lang` 值回退到英文，省略或空白标题生成本地化未命名标题。`src/html.ts` 还导出 `resolveSessionHtmlLocale` 与 `sessionHtmlFilename`；消息与推理的 Markdown 子集由 `src/html-markdown.ts`（`renderSessionMarkdown`）渲染。Host 渲染器不从包根入口再导出；在 Host 调用方中嵌入时从 `@deepseek-ai/dsh-session-log-export/src/html.ts` 导入。
+
 ### 组合
 
 ```yaml
@@ -61,7 +71,7 @@ export function convertTranscript(events: readonly SessionEvent[], sourcePath?: 
   name: '@deepseek-ai/dsh-session-log-export'
 ```
 
-Web bundle 将本包与 Connection、`dsh-commands`、`dsh-client-ui-commands`、`dsh-client-ui-conversation`、`dsh-client-ui-context-menu` 和 `dsh-client-ui-layout` 一起挂载。conversation 包拥有 Header 入口，右键菜单服务渲染其共享菜单，layout 声明下载弹窗与复制反馈浮层使用的 `shell.overlay` 插槽。locale 与命令服务提供翻译文案和命令确认。
+Web bundle 将本包与 Connection、`dsh-commands`、`dsh-client-ui-commands`、`dsh-client-ui-conversation`、`dsh-client-ui-context-menu` 和 `dsh-client-ui-layout` 一起挂载。conversation 包拥有 Header 入口，右键菜单服务渲染其共享菜单，layout 声明下载弹窗、复制反馈浮层与 HTML 下载失败浮层使用的 `shell.overlay` 插槽。locale 与命令服务提供翻译文案和命令确认。
 
 ### 配置
 
@@ -84,7 +94,7 @@ Web bundle 将本包与 Connection、`dsh-commands`、`dsh-client-ui-commands`�
 
 ### 失败
 
-当 ZIP 流式传输开始前的预检失败时——例如 Host 端点不可达或配置错误——弹窗显示准备阶段错误。浏览器接受 GET 后发生的子会话读取失败，或除「对象不存在」以外的附件读取失败，由浏览器下载管理器报告，不通过弹窗报告。Markdown 准备失败显示重试 Session 读取的浮层；剪贴板写入失败显示单独的检查剪贴板权限浮层。二者都不会为不完整或缺失的记录报告成功，也不会显示进行中的浮层。
+当 ZIP 流式传输开始前的预检失败时——例如 Host 端点不可达或配置错误——弹窗显示准备阶段错误。浏览器接受 GET 后发生的子会话读取失败，或除「对象不存在」以外的附件读取失败，由浏览器下载管理器报告，不通过弹窗报告。Markdown 准备失败显示重试 Session 读取的浮层；剪贴板写入失败显示单独的检查剪贴板权限浮层。HTML 预检失败会在根 overlay 中显示本地化失败浮层，且不会启动下载；浏览器接受 HTML GET 后的失败由浏览器下载管理器报告。这些情况都不会为不完整或缺失的记录报告成功，也不会显示进行中的浮层。
 
 -----
 
@@ -98,7 +108,7 @@ Web bundle 将本包与 Connection、`dsh-commands`、`dsh-client-ui-commands`�
 
 ### 设计拆分
 
-本包分为两部分。Host 半包（[`src/index.ts`](src/index.ts)）注册 `/export` 命令，并向 Connection 贡献精确的 `GET`/`HEAD /api/session.export` 与 `/api/session.markdown` Fetch 路由；[`src/archive.ts`](src/archive.ts) 构建有界 ZIP 流，[`src/markdown.ts`](src/markdown.ts) 渲染 Markdown 记录。浏览器半包（[`src/client/index.ts`](src/client/index.ts)）提供共享下载与 Markdown 复制控制器和 UI，并观察 `command/executed`，因此只有提交命令的浏览器会启动下载。
+本包分为两部分。Host 半包（[`src/index.ts`](src/index.ts)）注册 `/export` 命令，并向 Connection 贡献精确的 `GET`/`HEAD /api/session.export`、`/api/session.markdown` 与 `/api/session.html` Fetch 路由；[`src/archive.ts`](src/archive.ts) 构建有界 ZIP 流，[`src/markdown.ts`](src/markdown.ts) 渲染 Markdown 记录，[`src/html.ts`](src/html.ts) 渲染 HTML 分享页，其文案来自 [`src/html-locales.ts`](src/html-locales.ts)，Markdown 子集渲染来自 [`src/html-markdown.ts`](src/html-markdown.ts)。浏览器半包（[`src/client/index.ts`](src/client/index.ts)）提供共享下载、Markdown 复制与 HTML 下载控制器和 UI，并观察 `command/executed`，因此只有提交命令的浏览器会启动下载。
 
 共享右键菜单包声明被捕获的 `sessionHeader` 目标，独立于会话行及标题右键操作；conversation 包拥有其 Header 入口。本包贡献导出及可选反馈行，观察控制器、可用性与语言源。下载弹窗和复制反馈浮层挂载在根 overlay 中，独立于 Header 生命周期。
 
@@ -113,6 +123,12 @@ Host 路由是由该功能拥有的精确 Fetch 路由贡献。Connection 应用
 Header 向 Markdown 复制控制器请求被点击的 Session。点击期间，控制器在加载文档相对的 `api/session.markdown?sessionId=<id>` 路由的同时请求延迟的 `ClipboardItem` 写入；其他宿主在准备完成后回退到共享剪贴板助手。Host 路由通过 `ctx.sessionQuery.readSession` 读取完整的 live-preferred 逻辑日志，并把事件交给纯格式化器。它另外通过 `ctx.get('sessionPersistence')?.stat` 获取选中已物化产物的路径，并把可选路径传给格式化器；元数据读取失败属于经过清理的准备失败。该读取是分离的导出观察：不创建 Agent、不保留 Session，也不写入 Session 数据。Session 不存在时返回 404，其他读取失败返回经过清理的 500。
 
 控制器持有一个进行中的操作和一个 `shell.overlay` 浮层条目。第二个 Header 请求加入该进行中的操作，因此剪贴板及其提示始终描述第一次点击的 Session。准备 promise 与已接受的剪贴板写入都会被观察，所有拒绝都被包含。释放会中止读取、阻止后续文本进入由 Promise 提供的 Blob、抑制提示，并等待已接受的剪贴板工作完成。
+
+### HTML 分享页流程
+
+HTML 下载控制器向文档相对的 `api/session.html?sessionId=<id>&lang=<locale>` 路由发出 `HEAD` 预检，然后把 GET 路由交给浏览器下载管理器；JavaScript 不缓冲响应体。一个控制器实例按 Session 跟踪一项进行中的预检，把重复点击折叠进该操作，发布按 Session 的状态供菜单可用性使用，并在释放时取消预检且不启动迟到保存。预检失败发布一个根 overlay 浮层提示，而不是 ZIP 弹窗。
+
+Host 路由把来自 `ctx.sessionQuery.readSurface` 的当前活动表层交给 `formatSessionHtml`，并从 `ctx.sessionQuery.readTitle` 获取最新标题；它从不调用 `readSession`，因此不会渲染被压缩遮蔽的历史。`formatSessionHtml` 是纯函数，生成包含转义值、消息与推理安全 Markdown 子集渲染以及内联 CSS 的完整 HTML 文档；`src/html-locales.ts` 提供全部八种界面语言字典与语言规范化。路由对缺失或空的 `sessionId` 返回 `400`，对不存在于 live-preferred 语料的 Session 返回 `404`，对缺少 `session-query` 服务或其他读取失败返回已清理的 `500`。
 
 </details>
 
@@ -137,11 +153,11 @@ Header 向 Markdown 复制控制器请求被点击的 Session。点击期间，�
 
 #### 模型看到什么
 
-无。`/export` 留在用户命令平面，ZIP 下载不会进入模型历史。Markdown 复制操作同样只属于人类：它读取已提交日志、写入浏览器剪贴板，且不追加 Session 事件。
+无。`/export` 留在用户命令平面，ZIP 下载不会进入模型历史。Markdown 复制与 HTML 下载操作同样只属于人类：它们读取已提交日志或当前活动表层、写入浏览器剪贴板或下载文件，且不追加 Session 事件。
 
 #### Token 影响
 
-为零。该命令不创建模型轮次，两个导出控件也不会改变请求。
+为零。该命令不创建模型轮次，所有导出控件也不会改变请求。
 
 #### KV Cache 影响
 
@@ -158,6 +174,10 @@ Header 向 Markdown 复制控制器请求被点击的 Session。点击期间，�
 - **预检只报告流式传输前的失败**——浏览器接受 GET 后发生的子会话或附件读取失败由浏览器下载管理器报告，不通过弹窗报告。
 - **Markdown 只包含已提交历史**——未稳定的实时 token 分块没有已提交文本，因此不会出现在复制的记录中。压缩与 fork 继承遵循原始日志，而非当前模型上下文。
 - **Markdown 复制仅限选中的 Session**——子会话日志由 ZIP 下载导出，而不是 Markdown 复制。
+- **HTML 只显示当前活动表层**——压缩或以其他方式被遮蔽的消息不会出现在 HTML 分享页中，而 Markdown 复制渲染原始日志；推理块折叠显示在 `<details>` 中，system、developer 与注入的非人类消息会被省略。
+- **HTML 渲染受限的安全 Markdown 子集**——标题、带换行的段落、带语言标记的围栏代码块、行内代码、粗体/斜体、列表与引用块会被渲染；未知语法保持为转义文本，原始 HTML 不会透传，Markdown 链接或图片只保留标签或替代文本，不包含 URL/标题、`href`、`src` 或媒体元素。图片与文件附件显示为不带字节或 id 的本地化标签；不生成外部资源或链接，因此页面保持不可交互的离线内容。
+- **HTML 标题与正文分别读取**——`readTitle` 从 live-preferred 语料提供最新标题，`readSurface` 提供正文；两次读取之间若标题更新，可能显示较新标题与较早正文。
+- **HTML 在内存中缓冲完整文档**——完整 HTML 字符串会在响应发送前保留；本包不增加字节上限，也不截断请求的页面。
 - **记录文本缓冲在内存中**——完整的 Markdown 字符串及其 Blob 在剪贴板接受前都会保留。浏览器剪贴板限制可能拒绝大型导出；本包不增加字节上限，也不截断请求的完整记录。
 - **已接受的剪贴板写入无法回滚**——释放会停止待处理的准备与反馈，但操作系统已经成功的写入会留在剪贴板中。
 - **来源路径是观察到的元数据，不是原子日志声明**——`stat` 标识导出时选中的已物化产物。实时已提交事件可能领先于该文件，未物化的 Session 没有来源路径块。

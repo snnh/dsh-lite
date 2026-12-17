@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "会话日志导出",
-    "description": "提供会话日志导出命令和下载功能。"
+    "description": "将会话当前对话导出为独立 HTML 页面、下载完整日志 ZIP 归档或复制为 Markdown。"
   }
 }
