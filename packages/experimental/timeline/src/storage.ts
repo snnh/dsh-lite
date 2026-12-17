@@ -14,7 +14,7 @@ import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { Checkpoint, CHECKPOINT_BYTES } from './checkpoint.ts'
 import { foldRecord } from './projection.ts'
 import type { TimelineReader, TimelineState } from './projection.ts'
-import { newId, requestRecordSchema, treeId } from './records.ts'
+import { newId, requestRecordSchema, taskId, treeId } from './records.ts'
 import type { Annotation, TimelineRecordMap } from './records.ts'
 import {
   browserLanguageSchema,
@@ -24,9 +24,9 @@ import {
   TIMELINE_LOCALE,
 } from './protocol.ts'
 import type { UserEdit, UserEditResult } from './protocol.ts'
-import { measureAll, prioritiesOf } from './tasks.ts'
+import { measureAll, patchTasks, prioritiesOf } from './tasks.ts'
 import { pendingControl } from './controls.ts'
-import { MAX_ANNOTATIONS } from './policy.ts'
+import { fixedText, MAX_ANNOTATIONS } from './policy.ts'
 import type { OutputLanguage } from './policy.ts'
 import { TimelineError } from './error.ts'
 
@@ -190,6 +190,9 @@ export class TimelineStorage extends Service implements TimelineReader {
       })
       return { action: 'priority' }
     }
+    if (request.action === 'add-task') return this.addTask(session, request)
+    if (request.action === 'remove-task' || request.action === 'delete-task')
+      return this.changeTask(session, request)
     let saved: Annotation | undefined
     let context: Extract<UserEditResult, { action: 'annotate' }>['context'] | undefined
     await this.append(session, 'plugin:timeline/annotation', (state) => {
@@ -248,6 +251,109 @@ export class TimelineStorage extends Service implements TimelineReader {
     })
     assert(saved !== undefined && context !== undefined, 'Timeline annotation was not saved')
     return { action: 'annotate', annotation: saved, context }
+  }
+
+  private async addTask(
+    session: Session,
+    request: Extract<UserEdit, { action: 'add-task' }>,
+  ): Promise<Extract<UserEditResult, { action: 'add-task' }>> {
+    const digest = createHash('sha256').update(request.requestId).digest('hex')
+    const id = taskId.parse(newId('task', digest))
+    const requestPrefix = `panel-task:${digest.slice(0, 16)}:`
+    const callId = `${requestPrefix}add-task`
+    const title = request.title.trim()
+    const parent = request.parent ?? null
+    const timeShare = request.weight ?? 1
+    await this.append(session, 'plugin:timeline/tree', (state) => {
+      const tree = state.view.trees.find(item => item.id === request.tree)
+      if (tree === undefined) throw new TimelineError('Unknown task tree')
+      if (state.calls.some(call => call.id !== callId && call.id.startsWith(requestPrefix)))
+        throw new TimelineError('A task request identity cannot be reused for a different task or action')
+      const previous = state.calls.find(call => call.id === callId)
+      if (previous !== undefined && previous.tree !== request.tree)
+        throw new TimelineError('A task request identity cannot be reused for another tree')
+      const existing = tree.tasks.find(task => task.id === id)
+      if (existing !== undefined) {
+        if (existing.title !== title || existing.parent !== parent || existing.timeShare !== timeShare)
+          throw new TimelineError('A task request identity cannot be reused for different task content')
+        return
+      }
+      if (previous !== undefined) return
+      const at = Date.now()
+      let tasks
+      try {
+        tasks = patchTasks(tree.tasks, [{ id, title, parent, timeShare }], at, this.config.maxTasks)
+      } catch (error: unknown) {
+        throw new TimelineError(
+          error instanceof Error ? error.message : 'Invalid task update',
+          'TIMELINE_INVALID_ARGUMENT',
+          { cause: error },
+        )
+      }
+      return {
+        version: 1,
+        sessionId: session.id,
+        callId,
+        tree: {
+          ...tree,
+          tasks: tasks.map(task => ({ ...task, history: [] })),
+          lastTaskUpdate: at,
+        },
+      }
+    })
+    return { action: 'add-task', tree: request.tree, task: id }
+  }
+
+  private async changeTask(
+    session: Session,
+    request: Extract<UserEdit, { action: 'remove-task' | 'delete-task' }>,
+  ): Promise<Extract<UserEditResult, { action: 'remove-task' | 'delete-task' }>> {
+    const digest = createHash('sha256').update(request.requestId).digest('hex').slice(0, 16)
+    const requestPrefix = `panel-task:${digest}:`
+    const callId = `${requestPrefix}${request.action}:${request.task}`
+    await this.append(session, 'plugin:timeline/tree', (state) => {
+      const tree = state.view.trees.find(item => item.id === request.tree)
+      if (tree === undefined) throw new TimelineError('Unknown task tree')
+      if (state.calls.some(call => call.id !== callId && call.id.startsWith(requestPrefix)))
+        throw new TimelineError('A task request identity cannot be reused for a different task or action')
+      const previous = state.calls.find(call => call.id === callId)
+      if (previous !== undefined && previous.tree !== request.tree)
+        throw new TimelineError('A task request identity cannot be reused for another tree')
+      if (previous !== undefined) return
+      const task = tree.tasks.find(item => item.id === request.task)
+      if (task === undefined) throw new TimelineError('Unknown task')
+      if (request.action === 'remove-task' && task.status === 'retired') return
+      const at = Date.now()
+      const patches = request.action === 'remove-task'
+        ? [{
+          id: task.id,
+          status: 'retired' as const,
+          subtree: true,
+          note: fixedText(this.config.language, this.config.uiLanguage).taskRemoved,
+        }]
+        : [{ id: task.id, delete: true as const }]
+      let tasks
+      try {
+        tasks = patchTasks(tree.tasks, patches, at, this.config.maxTasks)
+      } catch (error: unknown) {
+        throw new TimelineError(
+          error instanceof Error ? error.message : 'Invalid task update',
+          'TIMELINE_INVALID_ARGUMENT',
+          { cause: error },
+        )
+      }
+      return {
+        version: 1,
+        sessionId: session.id,
+        callId,
+        tree: {
+          ...tree,
+          tasks: tasks.map(item => ({ ...item, history: [] })),
+          lastTaskUpdate: at,
+        },
+      }
+    })
+    return { action: request.action, tree: request.tree, task: request.task }
   }
 
   private async transfer(

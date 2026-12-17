@@ -817,4 +817,105 @@ describe('agent tools in the production loop', () => {
       await f.close()
     }
   })
+  it('retires branches with history and permanently deletes tasks with their discussions', async () => {
+    const f = await setup({ intervalMs: 86400000 })
+    const call = toolsOf(f, 'delete-task')
+    const session = f.agent.session
+    const view = () => f.ctx.timeline.stateOf(session).view
+    try {
+      await call('timeline_tree', { action: 'start', title: 'Cleanup review' })
+      await call('timeline_tasks', {
+        tasks: [
+          { id: 'group', title: 'Group' },
+          { id: 'child', parent: 'group', title: 'Child' },
+          { id: 'grandchild', parent: 'child', title: 'Grandchild', status: 'active', done: [1, 4] },
+          { id: 'keep', title: 'Keep' },
+        ],
+      })
+      const tree = treeId.parse(f.ctx.timeline.stateOf(session).view.activeTreeId)
+      const scope = { kind: 'tree' as const, tree }
+      for (const [id, target] of [
+        ['note-0000000000000001', { kind: 'task' as const, tree, task: taskId.parse('child') }],
+        ['note-0000000000000002', { kind: 'task' as const, tree, task: taskId.parse('keep') }],
+        ['note-0000000000000003', scope],
+      ] as const) {
+        await f.ctx.timeline.edit({ action: 'annotate', sessionId: session.id, id, target, text: 'Check scope.' })
+      }
+      await f.ctx.timeline.edit({
+        action: 'control',
+        sessionId: session.id,
+        target: { kind: 'task', tree, task: taskId.parse('child') },
+        id: 'note-0000000000000004',
+        intent: 'pause',
+        text: 'Pause this branch.',
+      })
+      const updated = await call('timeline_tasks', {
+        tasks: [{ id: 'keep', status: 'done', note: 'Keep is finished.' }],
+      })
+      expect(updated.isError).not.toBe(true)
+      const keepHistory = view().trees[0]?.tasks.find(task => task.id === 'keep')?.history.length ?? 0
+      expect(keepHistory).toBeGreaterThan(1)
+      const description = f.ctx.tools.get('timeline_tasks', f.agent)?.description ?? ''
+      expect(description).toContain('status:"retired"')
+      expect(description).toContain('delete:true')
+
+      const retired = await call('timeline_tasks', {
+        tasks: [{ id: 'group', status: 'retired', subtree: true, note: 'Deferred for later.' }],
+      })
+      expect(retired.isError).not.toBe(true)
+      expect(
+        view().trees[0]?.tasks
+          .filter(task => ['group', 'child', 'grandchild'].includes(task.id))
+          .map(task => task.status),
+      ).toEqual(['retired', 'retired', 'retired'])
+      expect(view().annotations.map(note => note.id)).toEqual([
+        'note-0000000000000001',
+        'note-0000000000000002',
+        'note-0000000000000003',
+        'note-0000000000000004',
+      ])
+
+      const receipt = (result: Awaited<ReturnType<typeof call>>) =>
+        z.object({ timeline: taskReceiptSchema.nullable() }).parse(result.meta).timeline
+      const deleted = await call('timeline_tasks', { tasks: [{ id: 'group', delete: true }] }, 'delete-group')
+      expect(deleted.isError).not.toBe(true)
+      expect(receipt(deleted)).toBeNull()
+      const payload = z
+        .object({
+          tree: z.string(),
+          progress: z.object({ progress: z.number(), status: z.string() }),
+          priorities: z.array(z.unknown()),
+        })
+        .parse(JSON.parse(deleted.content.find(block => block.type === 'text')?.text ?? '{}'))
+      expect(payload).toMatchObject({ tree, progress: { progress: 1, status: 'done' } })
+      expect(view().trees[0]?.tasks.map(task => task.id)).toEqual(['keep'])
+      expect(view().trees[0]?.tasks[0]?.history).toHaveLength(keepHistory)
+      expect(view().annotations.map(note => note.id)).toEqual([
+        'note-0000000000000002',
+        'note-0000000000000003',
+      ])
+
+      const retried = await call('timeline_tasks', { tasks: [{ id: 'group', delete: true }] }, 'delete-group')
+      expect(retried.isError).not.toBe(true)
+      expect(receipt(retried)).toBeNull()
+      expect(view().trees[0]?.tasks.map(task => task.id)).toEqual(['keep'])
+
+      for (const [args, message] of [
+        [{ tasks: [{ id: 'group', delete: true, title: 'Changed' }] }, 'delete:true cannot be combined'],
+        [
+          { tasks: [{ id: 'keep', status: 'done', note: 'Already done.' }, { id: 'group', delete: true }] },
+          'cannot be combined with task updates',
+        ],
+        [{ tasks: [{ id: 'missing', delete: true }] }, 'Unknown task missing'],
+      ] as const) {
+        const before = structuredClone(view())
+        const result = await call('timeline_tasks', args)
+        expect(result.isError).toBe(true)
+        expect(JSON.stringify(result.content)).toContain(message)
+        expect(view()).toEqual(before)
+      }
+    } finally {
+      await f.close()
+    }
+  })
 })

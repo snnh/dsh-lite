@@ -278,4 +278,41 @@ describe('agent task trees', () => {
     tasks = patchTasks(tasks, patch([{ id: 'a', status: 'paused', note: 'Resume later' }]), 3000, 20)
     expect(measureAll(tasks).get(null)?.status).toBe('paused')
   })
+  it('permanently deletes a subtree and recomputes remaining progress', () => {
+    const tasks = patchTasks(
+      [],
+      patch([
+        { id: 'keep', title: 'Keep', done: [1, 2] },
+        { id: 'group', title: 'Group' },
+        { id: 'child', parent: 'group', title: 'Child' },
+        { id: 'grandchild', parent: 'child', title: 'Grandchild', status: 'active' },
+        { id: 'other', title: 'Other', status: 'done' },
+      ]),
+      1000,
+      20,
+    )
+    const before = structuredClone(tasks)
+    const deleted = patchTasks(tasks, patch([{ id: 'group', delete: true }]), 2000, 20)
+    expect(deleted.map(task => task.id)).toEqual(['keep', 'other'])
+    expect(measureAll(deleted).get(null)?.progress).toBe(0.75)
+    expect(tasks).toEqual(before)
+
+    const retired = patchTasks(
+      tasks,
+      patch([{ id: 'group', status: 'retired', subtree: true, note: 'Hidden for now.' }]),
+      2000,
+      20,
+    )
+    expect(retired.find(task => task.id === 'group')?.status).toBe('retired')
+    expect(patchTasks(retired, patch([{ id: 'group', delete: true }]), 3000, 20).map(task => task.id))
+      .toEqual(['keep', 'other'])
+
+    for (const [input, message] of [
+      [[{ id: 'missing', delete: true }], 'Unknown task missing'],
+      [[{ id: 'group', delete: true, title: 'Changed' }], 'delete:true cannot be combined'],
+      [[{ id: 'other', status: 'done', note: 'Changed.' }, { id: 'group', delete: true }], 'cannot be combined with task updates'],
+    ] as const) expect(() => patchTasks(tasks, patch(input), 3000, 20)).toThrow(message)
+    expect(() => patchSchema.parse({ id: 'group', delete: false })).toThrow()
+    expect(tasks).toEqual(before)
+  })
 })

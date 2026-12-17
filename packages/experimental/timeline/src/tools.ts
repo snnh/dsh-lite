@@ -123,7 +123,7 @@ export function installTools(ctx: Context, config: Config, storage: TimelineStor
     const tool = defineTool({
       name: 'timeline_tasks',
       description:
-        'Patch tasks in one tree. Send parents and children in the same batch when adding a branch. Groups derive status and progress from their leaves. The batch is atomic and omitted tasks and fields stay unchanged.',
+        'Patch tasks in one tree. Send parents and children in the same batch when adding a branch. Groups derive status and progress from their leaves. The batch is atomic and omitted tasks and fields stay unchanged. To hide tasks while keeping history, retire them with status:"retired" and subtree:true. To remove tasks permanently, use delete:true, which also removes their descendants, discussions, and control requests and cannot be combined with other fields or updates.',
       parameters: {
         tree: {
           type: 'string',
@@ -132,7 +132,8 @@ export function installTools(ctx: Context, config: Config, storage: TimelineStor
         tasks: {
           type: 'array',
           required: true,
-          description: 'Nonempty batch. New tasks need id and title; updates need id and changed fields.',
+          description:
+            'Nonempty batch. New tasks need id and title; updates need id and changed fields; permanent deletes need id and delete:true.',
           items: {
             type: 'object',
             additionalProperties: false,
@@ -157,7 +158,7 @@ export function installTools(ctx: Context, config: Config, storage: TimelineStor
                 type: 'string',
                 enum: [...statuses],
                 description:
-                  'Leaf state. pending means not started, paused means deferred, blocked means waiting for a dependency, and retired means removed from the plan. For groups, omit status unless retiring with subtree: true.',
+                  'Leaf state. pending means not started, paused means deferred, blocked means waiting for a dependency, and retired means hidden from the plan with history kept. For groups, omit status unless retiring with subtree: true. Permanent delete uses delete:true instead.',
               },
               done: {
                 type: 'array',
@@ -182,7 +183,13 @@ export function installTools(ctx: Context, config: Config, storage: TimelineStor
               },
               subtree: {
                 type: 'boolean',
-                description: 'With status retired, retire all descendants too. Omit for other updates.',
+                description:
+                  'With status retired, retire all descendants too. Do not combine with delete:true; permanent deletes always remove the whole subtree.',
+              },
+              delete: {
+                type: 'boolean',
+                description:
+                  'Permanently remove this task and its descendants from the tree, including their discussions and control requests. Cannot be combined with other fields or with other task updates in the same batch. Use status retired with subtree:true to keep history instead.',
               },
             },
           },
@@ -201,6 +208,7 @@ export function installTools(ctx: Context, config: Config, storage: TimelineStor
           })),
           'tasks',
         )
+        const permanent = patches.some(patch => patch.delete === true)
         const requested = args.tree === undefined ? undefined : parseArgument(treeId, args.tree, 'tree')
         let edited: Tree['id'] | undefined
         let receipt: TaskReceipt | null = null
@@ -229,7 +237,11 @@ export function installTools(ctx: Context, config: Config, storage: TimelineStor
             version: 1,
             sessionId: session.id,
             callId: exec.callId,
-            tree: { ...tree, tasks: tasks.map(task => ({ ...task, history: [] })), ...(receipt === null ? {} : { lastTaskUpdate: at }) },
+            tree: {
+              ...tree,
+              tasks: tasks.map(task => ({ ...task, history: [] })),
+              ...(receipt === null && !permanent ? {} : { lastTaskUpdate: at }),
+            },
             receipt,
           }
         })

@@ -74,28 +74,43 @@ function fixture(running = false) {
     .fn<(...args: unknown[]) => Promise<ConnectionRpcResult<unknown>>>()
     .mockImplementation((...args) => {
       const input = editRequestSchema.parse(args[2])
+      if (input.action === 'control') {
+        return Promise.resolve({
+          ok: true,
+          value: {
+            action: 'control',
+            dispatch: true,
+            annotation: {
+              id: input.id,
+              target: input.target,
+              text: input.text,
+              createdAt: 1,
+              reply: null,
+              control: { action: input.intent, delivery: 'sending', outcome: null },
+            },
+            context: {
+              target: input.target,
+              treeTitle: 'Release plan',
+              taskTitle: input.target.kind === 'task' ? 'Verify behavior' : null,
+            },
+          },
+        })
+      }
+      if (input.action === 'add-task') {
+        return Promise.resolve({
+          ok: true,
+          value: { action: 'add-task', tree: input.tree, task: taskId.parse('added') },
+        })
+      }
+      if (input.action === 'remove-task' || input.action === 'delete-task') {
+        return Promise.resolve({
+          ok: true,
+          value: { action: input.action, tree: input.tree, task: input.task },
+        })
+      }
       return Promise.resolve({
         ok: true,
-        value:
-          input.action === 'control'
-            ? {
-              action: 'control',
-              dispatch: true,
-              annotation: {
-                id: input.id,
-                target: input.target,
-                text: input.text,
-                createdAt: 1,
-                reply: null,
-                control: { action: input.intent, delivery: 'sending', outcome: null },
-              },
-              context: {
-                target: input.target,
-                treeTitle: 'Release plan',
-                taskTitle: input.target.kind === 'task' ? 'Verify behavior' : null,
-              },
-            }
-            : { action: input.action },
+        value: { action: input.action },
       })
     })
   const requester = createTaskRequester(
@@ -235,6 +250,45 @@ describe('task controls through normal Session admission', () => {
       ])
       expect(f.prompt).not.toHaveBeenCalled()
       expect(f.retained()).toBe(0)
+    } finally {
+      await f.requester.close()
+    }
+  })
+  it('sends panel task additions, removals, and permanent deletions through the owner edit route', async () => {
+    const f = fixture(true)
+    const verify = taskId.parse('verify')
+    const add = {
+      tree: request.tree.id,
+      requestId: 'add-request',
+      title: 'Manual check',
+      parent: verify,
+      weight: 2.5,
+    }
+    const remove = { tree: request.tree.id, task: verify, requestId: 'remove-request' }
+    const removePermanent = { tree: request.tree.id, task: verify, requestId: 'delete-request' }
+    try {
+      const added = { action: 'add-task' as const, tree: request.tree.id, task: taskId.parse('added') }
+      const removed = { action: 'remove-task' as const, tree: request.tree.id, task: verify }
+      const deleted = { action: 'delete-task' as const, tree: request.tree.id, task: verify }
+      f.edit
+        .mockResolvedValueOnce({ ok: true, value: added })
+        .mockResolvedValueOnce({ ok: true, value: removed })
+        .mockResolvedValueOnce({ ok: true, value: deleted })
+      expect(await f.requester.addTask(id, add)).toEqual(added)
+      expect(await f.requester.removeTask(id, remove)).toEqual(removed)
+      expect(await f.requester.deleteTask(id, removePermanent)).toEqual(deleted)
+      expect(f.edit.mock.calls.map(call => call[2])).toEqual([
+        { ...add, sessionId: id, action: 'add-task' },
+        { ...remove, sessionId: id, action: 'remove-task' },
+        { ...removePermanent, sessionId: id, action: 'delete-task' },
+      ])
+      expect(f.prompt).not.toHaveBeenCalled()
+      expect(f.retained()).toBe(0)
+      f.edit.mockResolvedValue({ ok: true, value: { action: 'delivery' } })
+      await expect(f.requester.addTask(id, add)).rejects.toThrow('Invalid Timeline task response')
+      await expect(f.requester.removeTask(id, remove)).rejects.toThrow('Invalid Timeline task removal response')
+      await expect(f.requester.deleteTask(id, removePermanent))
+        .rejects.toThrow('Invalid Timeline task deletion response')
     } finally {
       await f.requester.close()
     }

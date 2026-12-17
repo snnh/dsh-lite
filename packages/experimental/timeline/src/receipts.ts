@@ -15,6 +15,7 @@ export function taskReceipt(
   patches: readonly TaskPatch[],
   at: number,
 ): TaskReceipt | null {
+  if (patches.some(patch => patch.delete === true)) return null
   const before = new Map(tree.tasks.map(task => [task.id, task]))
   const edited = new Set(patches.map(patch => patch.id))
   const fields = [

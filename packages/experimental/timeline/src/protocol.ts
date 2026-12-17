@@ -73,6 +73,35 @@ export const editRequestSchema = z.discriminatedUnion('action', [
       priority: prioritySchema,
     })
     .strict(),
+  z
+    .object({
+      action: z.literal('add-task'),
+      sessionId,
+      tree: treeId,
+      requestId: z.string().trim().min(1).max(128),
+      title: z.string().trim().min(1).max(120),
+      parent: taskId.nullable().optional(),
+      weight: z.number().positive().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('remove-task'),
+      sessionId,
+      tree: treeId,
+      task: taskId,
+      requestId: z.string().trim().min(1).max(128),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('delete-task'),
+      sessionId,
+      tree: treeId,
+      task: taskId,
+      requestId: z.string().trim().min(1).max(128),
+    })
+    .strict(),
 ])
 /** Validate the server result of a user action. */
 export const editResponseSchema = z.discriminatedUnion('action', [
@@ -92,6 +121,9 @@ export const editResponseSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('delivery') }),
   z.object({ action: z.literal('annotate'), annotation: annotationSchema, context: z.json() }),
   z.object({ action: z.literal('priority') }),
+  z.object({ action: z.literal('add-task'), tree: treeId, task: taskId }),
+  z.object({ action: z.literal('remove-task'), tree: treeId, task: taskId }),
+  z.object({ action: z.literal('delete-task'), tree: treeId, task: taskId }),
 ])
 /** Validated user action sent to the host. */
 export type UserEdit = z.infer<typeof editRequestSchema>

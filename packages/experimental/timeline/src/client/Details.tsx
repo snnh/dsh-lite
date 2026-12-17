@@ -11,12 +11,19 @@ import { statusTones } from './status.ts'
 import { formatProgress, formatWeight } from './Progress.tsx'
 import { DetailHeader } from './DetailHeader.tsx'
 import { TaskActions } from './TaskActions.tsx'
+import { TaskLifecycleActions } from './TaskLifecycleActions.tsx'
 import { TaskHistory } from './TaskHistory.tsx'
 import { Markdown } from './Markdown.tsx'
 import type { PlaybackState } from './TaskActions.tsx'
 import { AnnotationEditor, Annotations, useAnnotationDraft } from './Annotations.tsx'
 import type { AnnotationDraftControl } from './store.ts'
-import type { AnnotationRequest, PriorityRequest, TaskRequest } from './actions.ts'
+import type {
+  AnnotationRequest,
+  DeleteTaskRequest,
+  PriorityRequest,
+  RemoveTaskRequest,
+  TaskRequest,
+} from './actions.ts'
 
 type TaskDetailsProps = {
   view: TimelineView
@@ -27,6 +34,9 @@ type TaskDetailsProps = {
   requestTask: (request: TaskRequest) => Promise<void>
   playback: PlaybackState
   setPriority: (request: PriorityRequest) => Promise<void>
+  removeTask: (request: RemoveTaskRequest) => Promise<void>
+  deleteTask: (request: DeleteTaskRequest) => Promise<void>
+  taskClosed: () => void
   annotate: (request: AnnotationRequest) => Promise<{ notified: boolean }>
   annotationDraft?: AnnotationDraftControl | undefined
 } & PropsLocale<'timeline'>
@@ -42,6 +52,9 @@ export function Details({
   requestTask,
   playback,
   setPriority,
+  removeTask,
+  deleteTask,
+  taskClosed,
   annotate,
   annotationDraft,
   t,
@@ -77,6 +90,9 @@ export function Details({
           requestTask={requestTask}
           playback={playback}
           setPriority={setPriority}
+          removeTask={removeTask}
+          deleteTask={deleteTask}
+          taskClosed={taskClosed}
           annotate={annotate}
           annotationDraft={annotationDraft}
           t={t}
@@ -95,6 +111,9 @@ function TaskDetails({
   requestTask,
   playback,
   setPriority,
+  removeTask,
+  deleteTask,
+  taskClosed,
   annotate,
   annotationDraft,
   t,
@@ -184,6 +203,14 @@ function TaskDetails({
           setPriority={choosePriority}
           annotationOpen={noteOpen}
           annotate={toggleNote}
+          t={t}
+        />
+        <TaskLifecycleActions
+          tree={tree}
+          task={task}
+          removeTask={removeTask}
+          deleteTask={deleteTask}
+          closed={taskClosed}
           t={t}
         />
       </footer>

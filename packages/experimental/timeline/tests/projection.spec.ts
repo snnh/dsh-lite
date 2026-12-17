@@ -11,10 +11,11 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, it, onTestFinished } from 'vitest'
-import { createProjection, foldRecord, registerProjection } from '../src/projection.ts'
-import { annotationSchema, failureRecordSchema, reportSchema, treeSchema } from '../src/records.ts'
+import { createProjection, foldRecord, registerProjection, stateSchema } from '../src/projection.ts'
+import { annotationSchema, failureRecordSchema, patchSchema, reportSchema, treeSchema } from '../src/records.ts'
 import { reportRanges } from '../src/periods.ts'
 import { HISTORY_MS, MAX_ANNOTATIONS, MINUTE_MS } from '../src/policy.ts'
+import { patchTasks } from '../src/tasks.ts'
 
 
 async function memoryContext(): Promise<Context> {
@@ -345,5 +346,95 @@ describe('durable plugin projection', () => {
     expect(child.view.reports).toEqual([])
     expect(child.lastReportEnd).toBe(fork.header.createdAt)
     await ctx.fiber.dispose()
+  })
+  it('replays permanent task deletion with discussion cleanup and checkpoint suffix equivalence', async () => {
+    const projection = createProjection()
+    const header = (await createUnpublishedSession(await memoryContext(), {
+      id: SessionId('task-delete-replay'),
+    })).header
+    const base = { version: 1 as const, sessionId: header.id }
+    const patch = (values: unknown) => patchSchema.array().parse(values)
+    const createdTasks = patchTasks([], patch([
+      { id: 'a', title: 'A' },
+      { id: 'b', title: 'B' },
+    ]), 1, 10)
+    let state = projection.init(header, SessionLogOffset(0))
+    state = foldRecord(state, {
+      type: 'plugin:timeline/tree',
+      data: {
+        ...base,
+        callId: 'create',
+        tree: treeSchema.parse({
+          id: 'plan',
+          title: 'Plan',
+          description: '',
+          tasks: createdTasks,
+          createdAt: 1,
+          lastTaskUpdate: 1,
+        }),
+      },
+    })
+    const note = (id: string, target: object, createdAt: number) =>
+      annotationSchema.parse({ id, target, text: 'Check this task.', createdAt, reply: null })
+    const noteA = note('note-0000000000000001', { kind: 'task', tree: 'plan', task: 'a' }, 2)
+    const noteB = note('note-0000000000000002', { kind: 'task', tree: 'plan', task: 'b' }, 3)
+    const noteTree = note('note-0000000000000003', { kind: 'tree', tree: 'plan' }, 4)
+    for (const annotation of [noteA, noteB, noteTree]) {
+      state = foldRecord(state, { type: 'plugin:timeline/annotation', data: { ...base, annotation } })
+    }
+    const historyB = state.view.trees[0]?.tasks.find(task => task.id === 'b')?.history
+    const checkpoint = stateSchema.parse(structuredClone(state))
+    const afterDelete = patchTasks(createdTasks, patch([{ id: 'a', delete: true }]), 5, 10)
+    const events = [
+      {
+        type: 'plugin:timeline/tree',
+        data: {
+          ...base,
+          callId: 'delete-a',
+          tree: treeSchema.parse({
+            id: 'plan',
+            title: 'Plan',
+            description: '',
+            tasks: afterDelete,
+            createdAt: 1,
+            lastTaskUpdate: 5,
+          }),
+        },
+      },
+      {
+        type: 'plugin:timeline/tree',
+        data: {
+          ...base,
+          callId: 'add-c',
+          tree: treeSchema.parse({
+            id: 'plan',
+            title: 'Plan',
+            description: '',
+            tasks: patchTasks(afterDelete, patch([{ id: 'c', title: 'C' }]), 6, 10),
+            createdAt: 1,
+            lastTaskUpdate: 6,
+          }),
+        },
+      },
+      {
+        type: 'plugin:timeline/annotation',
+        data: {
+          ...base,
+          annotation: note('note-0000000000000004', { kind: 'task', tree: 'plan', task: 'c' }, 7),
+        },
+      },
+    ]
+    let full = state
+    for (const event of events) full = foldRecord(full, event)
+    let resumed = checkpoint
+    for (const event of events) resumed = foldRecord(resumed, event)
+    expect(resumed).toEqual(full)
+    expect(full.view.trees[0]?.tasks.map(task => task.id)).toEqual(['b', 'c'])
+    expect(full.view.trees[0]?.tasks.find(task => task.id === 'b')?.history).toEqual(historyB)
+    expect(full.view.annotations.map(annotation => annotation.id)).toEqual([
+      noteB.id,
+      noteTree.id,
+      'note-0000000000000004',
+    ])
   })
 })

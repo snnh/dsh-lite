@@ -21,6 +21,12 @@ export type AnnotationRequest = Omit<Extract<UserEdit, { action: 'annotate' }>, 
 export type PriorityRequest = Omit<Extract<UserEdit, { action: 'priority' }>, 'action' | 'sessionId'>
 /** A validated portable tree and its import destination. */
 export type ImportRequest = Omit<Extract<UserEdit, { action: 'import' }>, 'action' | 'sessionId'>
+/** A new task added from the panel to a selected tree. */
+export type AddTaskRequest = Omit<Extract<UserEdit, { action: 'add-task' }>, 'action' | 'sessionId'>
+/** A request to hide a task and its subtree from the plan while keeping history. */
+export type RemoveTaskRequest = Omit<Extract<UserEdit, { action: 'remove-task' }>, 'action' | 'sessionId'>
+/** A request to permanently delete a task and its subtree. */
+export type DeleteTaskRequest = Omit<Extract<UserEdit, { action: 'delete-task' }>, 'action' | 'sessionId'>
 
 const contextPreview = z.object({
   treeTitle: z.string().optional(),
@@ -76,6 +82,9 @@ interface TaskRequester {
   removeTree: (sessionId: SessionId, tree: Tree['id'], draft?: boolean) => Promise<Extract<UserEditResult, { action: 'remove' }>>
   send: (sessionId: SessionId, request: TaskRequest) => Promise<void>
   setPriority: (sessionId: SessionId, request: PriorityRequest) => Promise<void>
+  addTask: (sessionId: SessionId, request: AddTaskRequest) => Promise<Extract<UserEditResult, { action: 'add-task' }>>
+  removeTask: (sessionId: SessionId, request: RemoveTaskRequest) => Promise<Extract<UserEditResult, { action: 'remove-task' }>>
+  deleteTask: (sessionId: SessionId, request: DeleteTaskRequest) => Promise<Extract<UserEditResult, { action: 'delete-task' }>>
   annotate: (sessionId: SessionId, request: AnnotationRequest) => Promise<{ notified: boolean }>
   close: () => Promise<void>
 }
@@ -180,6 +189,30 @@ export function createTaskRequester(
       return using(sessionId, async () => {
         const result = await edit({ ...request, sessionId, action: 'priority' })
         if (result.action !== 'priority') throw new Error('Invalid Timeline edit response')
+      })
+    },
+    addTask(sessionId: SessionId, request: AddTaskRequest) {
+      return using(sessionId, async () => {
+        const result = await edit({ ...request, sessionId, action: 'add-task' })
+        if (result.action !== 'add-task')
+          throw /* plain-error: client rejects a mismatched host reply; the panel shows a localized failure notice. */ new Error('Invalid Timeline task response')
+        return result
+      })
+    },
+    removeTask(sessionId: SessionId, request: RemoveTaskRequest) {
+      return using(sessionId, async () => {
+        const result = await edit({ ...request, sessionId, action: 'remove-task' })
+        if (result.action !== 'remove-task')
+          throw /* plain-error: client rejects a mismatched host reply; the panel shows a localized failure notice. */ new Error('Invalid Timeline task removal response')
+        return result
+      })
+    },
+    deleteTask(sessionId: SessionId, request: DeleteTaskRequest) {
+      return using(sessionId, async () => {
+        const result = await edit({ ...request, sessionId, action: 'delete-task' })
+        if (result.action !== 'delete-task')
+          throw /* plain-error: client rejects a mismatched host reply; the panel shows a localized failure notice. */ new Error('Invalid Timeline task deletion response')
+        return result
       })
     },
     annotate(sessionId: SessionId, request: AnnotationRequest): Promise<{ notified: boolean }> {

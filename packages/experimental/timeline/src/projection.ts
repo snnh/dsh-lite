@@ -88,7 +88,7 @@ export function createProjection(): TimelineProjection & {
 } {
   return {
     key: 'timeline',
-    stateVersion: 9,
+    stateVersion: 10,
     stateSchema,
     wire: { viewSchema, view: state => state.view, summary: false },
     init: (header, inherited) => ({
@@ -335,7 +335,17 @@ export function foldRecord(state: TimelineState, record: { type: string; data: u
   if (record.type === 'plugin:timeline/tree') {
     const { data } = treeRecordSchema.safeParse(record.data)
     if (data?.sessionId !== state.sessionId) return state
-    return applyTree(state, data)
+    const next = applyTree(state, data)
+    const tree = next.view.trees.find(item => item.id === data.tree.id)
+    if (tree === undefined) return next
+    const ids = new Set(tree.tasks.map(task => task.id))
+    const annotations = next.view.annotations.filter((note) => {
+      if (note.target.kind === 'report' || note.target.tree !== tree.id) return true
+      if (note.target.kind === 'tree') return true
+      return ids.has(note.target.task)
+    })
+    if (annotations.length === next.view.annotations.length) return next
+    return { ...next, view: { ...next.view, annotations } }
   }
   if (record.type === 'plugin:timeline/select') {
     const { data } = selectionRecordSchema.safeParse(record.data)
@@ -398,7 +408,11 @@ function applyTree(
   imported?: z.infer<typeof importRecordSchema>,
 ): TimelineState {
   const before = state.view.trees.find(tree => tree.id === data.tree.id)
-  const at = Math.max(data.tree.createdAt, ...data.tree.tasks.map(task => task.updatedAt))
+  const at = Math.max(
+    data.tree.createdAt,
+    data.tree.lastTaskUpdate ?? 0,
+    ...data.tree.tasks.map(task => task.updatedAt),
+  )
   const tree = imported === undefined
     ? { ...data.tree, tasks: recordTaskHistory(before?.tasks ?? [], data.tree.tasks, at) }
     : before ?? data.tree

@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode, SyntheticEvent } from 'react'
 import {
   Button,
   IconCheckOutlineRegular,
@@ -26,7 +27,7 @@ import { formatDuration } from '../periods.ts'
 import { statusTones } from './status.ts'
 import { TaskActions } from './TaskActions.tsx'
 import type { PlaybackState } from './TaskActions.tsx'
-import type { TaskRequest } from './actions.ts'
+import type { AddTaskRequest, TaskRequest } from './actions.ts'
 import { TreeTransfer, exportTree } from './TreeTransfer.tsx'
 import type { TreeTransferActions } from './TreeTransfer.tsx'
 
@@ -40,9 +41,161 @@ interface TaskTreeProps extends PropsLocale<'timeline'>, TreeTransferActions {
   update: (patch: Partial<ViewState>) => void
   toggle: (tree: Tree['id'], id: Task['id']) => void
   openTask: (tree: Tree['id'], task: Task['id']) => void
+  addTask: (request: AddTaskRequest) => Promise<void>
   requestTask: (request: TaskRequest) => Promise<void>
   playback: PlaybackState
   running: boolean
+}
+
+function taskPathLabel(task: Task, tasks: readonly Task[]): string {
+  const titles: string[] = []
+  const seen = new Set<Task['id']>()
+  let current: Task | undefined = task
+  while (current !== undefined && !seen.has(current.id)) {
+    seen.add(current.id)
+    titles.unshift(current.title)
+    const parent: Task['id'] | null = current.parent
+    const found: Task | undefined = parent === null ? undefined : tasks.find(item => item.id === parent)
+    current = found
+  }
+  return titles.join(' / ')
+}
+
+/** Inline form for a host-addressed task with an optional parent and weight. */
+function AddTaskForm({
+  tree,
+  addTask,
+  closed,
+  t,
+}: {
+  tree: Tree
+  addTask: (request: AddTaskRequest) => Promise<void>
+  closed: () => void
+} & PropsLocale<'timeline'>): ReactNode {
+  const field = useId()
+  const [title, setTitle] = useState('')
+  const [parent, setParent] = useState<Task['id'] | ''>('')
+  const [weight, setWeight] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<'addTaskFailed' | null>(null)
+  const requestId = useRef(randomUUID())
+  const saving = useRef(false)
+  const parentOptions = useMemo(
+    () =>
+      tree.tasks
+        .filter(item => item.status !== 'retired')
+        .map(item => ({ id: item.id, label: taskPathLabel(item, tree.tasks) })),
+    [tree],
+  )
+  const selectedParent = parentOptions.some(option => option.id === parent) ? parent : ''
+  const parsedWeight = weight.trim() === '' ? undefined : Number(weight)
+  const weightInvalid = parsedWeight !== undefined && (!Number.isFinite(parsedWeight) || parsedWeight <= 0)
+  const valid = title.trim().length > 0 && !weightInvalid
+  const edited = useCallback((): void => {
+    requestId.current = randomUUID()
+    setError(null)
+  }, [])
+  const perform = useCallback(async (): Promise<void> => {
+    if (saving.current) return
+    saving.current = true
+    setBusy(true)
+    setError(null)
+    let ok = false
+    try {
+      await addTask({
+        tree: tree.id,
+        requestId: requestId.current,
+        title: title.trim(),
+        ...(selectedParent === '' ? {} : { parent: selectedParent }),
+        ...(parsedWeight === undefined ? {} : { weight: parsedWeight }),
+      })
+      ok = true
+    } catch {
+      setError('addTaskFailed')
+    } finally {
+      saving.current = false
+      setBusy(false)
+    }
+    if (ok) closed()
+  }, [addTask, closed, parsedWeight, selectedParent, title, tree.id])
+  const submit = useCallback((event: SyntheticEvent): void => {
+    event.preventDefault()
+    if (!valid) return
+    void perform()
+  }, [perform, valid])
+  return (
+    <form className="timeline-task-create" aria-label={t('addTask')} onSubmit={submit} noValidate>
+      <label htmlFor={`${field}-title`}>
+        {t('taskTitle')}
+        <input
+          id={`${field}-title`}
+          value={title}
+          maxLength={120}
+          autoFocus
+          disabled={busy}
+          onChange={(event) => {
+            edited()
+            setTitle(event.currentTarget.value)
+          }}
+        />
+      </label>
+      <label htmlFor={`${field}-parent`}>
+        {t('taskParent')}
+        <select
+          id={`${field}-parent`}
+          value={selectedParent}
+          disabled={busy}
+          onChange={(event) => {
+            edited()
+            const value = event.currentTarget.value
+            setParent(parentOptions.find(option => option.id === value)?.id ?? '')
+          }}
+        >
+          <option value="">{t('taskRoot')}</option>
+          {parentOptions.map(option => (
+            <option key={option.id} value={option.id}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label htmlFor={`${field}-weight`}>
+        {t('taskWeight')}
+        <input
+          id={`${field}-weight`}
+          type="number"
+          min="0"
+          step="any"
+          value={weight}
+          disabled={busy}
+          aria-invalid={weightInvalid}
+          aria-describedby={weightInvalid ? `${field}-weight-error` : undefined}
+          onChange={(event) => {
+            edited()
+            setWeight(event.currentTarget.value)
+          }}
+        />
+      </label>
+      {weightInvalid ? (
+        <small id={`${field}-weight-error`} className="timeline-error" role="alert">
+          {t('invalidWeight')}
+        </small>
+      ) : null}
+      {error === null ? null : (
+        <p className="timeline-error" role="alert">
+          {t(error)}
+        </p>
+      )}
+      <div className="timeline-task-create-actions">
+        <Button disabled={busy} onClick={closed}>
+          {t('cancel')}
+        </Button>
+        <Button variant="primary" type="submit" disabled={busy || !valid}>
+          {busy ? t('saving') : t('addTask')}
+        </Button>
+      </div>
+    </form>
+  )
 }
 
 /** Whole minutes in the units of formatDuration; less than one minute reads `<1m`. */
@@ -61,6 +214,7 @@ export function TaskTree({
   update,
   toggle,
   openTask,
+  addTask,
   requestTask,
   playback,
   running,
@@ -69,7 +223,10 @@ export function TaskTree({
   t,
 }: TaskTreeProps): ReactNode {
   const menuButton = useRef<HTMLButtonElement>(null)
+  const addButton = useRef<HTMLButtonElement>(null)
+  const addReturnFocus = useRef(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [adding, setAdding] = useState(false)
   const [transfer, setTransfer] = useState<'import' | 'remove' | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Tree | undefined>()
   const [message, setMessage] = useState<string | null>(null)
@@ -98,6 +255,16 @@ export function TaskTree({
   }, [next, select])
   const previousAction = previous === undefined ? undefined : selectPrevious
   const nextAction = next === undefined ? undefined : selectNext
+  useLayoutEffect(() => {
+    if (adding || !addReturnFocus.current) return
+    addReturnFocus.current = false
+    addButton.current?.focus()
+  }, [adding])
+  const startAdd = useCallback((): void => { setAdding(true) }, [])
+  const closeAdd = useCallback((): void => {
+    addReturnFocus.current = true
+    setAdding(false)
+  }, [])
   const measures = useMemo(() => measureAll(tree?.tasks ?? [], segmented), [tree, segmented])
   const priorities = useMemo(() => prioritiesOf(tree?.tasks ?? []), [tree])
   const parents = useMemo(
@@ -233,6 +400,7 @@ export function TaskTree({
         className="timeline-tree-navigation"
         aria-label={t('taskTreeChoice')}
         data-single={single || undefined}
+        data-add={tree === undefined ? undefined : 'true'}
       >
         {view.trees.length !== 0 && !missing && (
           <>
@@ -284,6 +452,20 @@ export function TaskTree({
           </>
         )}
         <div className="timeline-tree-actions">
+          {tree === undefined ? null : (
+            <Button
+              ref={addButton}
+              className="timeline-icon-button"
+              aria-label={t('addTask')}
+              title={t('addTask')}
+              aria-expanded={adding}
+              data-task-add
+              disabled={adding}
+              onClick={startAdd}
+            >
+              <IconPlusOutlineRegular size={18} />
+            </Button>
+          )}
           {
             <Menu
               open={menuOpen}
@@ -298,6 +480,7 @@ export function TaskTree({
                   className="timeline-icon-button"
                   aria-label={t('treeActions')}
                   title={t('treeActions')}
+                  data-tree-actions
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                   onClick={toggleMenu}
@@ -348,6 +531,9 @@ export function TaskTree({
           }
         </div>
       </nav>
+      {tree !== undefined && adding ? (
+        <AddTaskForm key={tree.id} tree={tree} addTask={addTask} closed={closeAdd} t={t} />
+      ) : null}
       {message === null ? null : (
         <p className="timeline-error" role="alert">
           {message}

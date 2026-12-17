@@ -14,7 +14,14 @@ import { Schedule } from './Schedule.tsx'
 import { TaskTree } from './TaskTree.tsx'
 import { Details } from './Details.tsx'
 import type { DetailTarget } from './navigation.ts'
-import type { AnnotationRequest, PriorityRequest, TaskRequest } from './actions.ts'
+import type {
+  AddTaskRequest,
+  AnnotationRequest,
+  DeleteTaskRequest,
+  PriorityRequest,
+  RemoveTaskRequest,
+  TaskRequest,
+} from './actions.ts'
 import { DiscussionHistory } from './Annotations.tsx'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TreeTransferActions } from './TreeTransfer.tsx'
@@ -29,6 +36,9 @@ export interface PanelInjected extends TreeTransferActions {
   requestTask: (request: TaskRequest) => Promise<void>
   setPriority: (request: PriorityRequest) => Promise<void>
   annotate: (request: AnnotationRequest) => Promise<{ notified: boolean }>
+  addTask: (request: AddTaskRequest) => Promise<void>
+  removeTask: (request: RemoveTaskRequest) => Promise<void>
+  deleteTask: (request: DeleteTaskRequest) => Promise<void>
   consumeSelection: () => void
 }
 type PanelProps = PropsRuntime<'sidebar.right.pane.tab'> &
@@ -50,6 +60,9 @@ export function Panel({
   requestTask,
   setPriority,
   annotate,
+  addTask,
+  removeTask,
+  deleteTask,
   useTabInfo,
   useSelection,
   consumeSelection,
@@ -59,7 +72,11 @@ export function Panel({
   const id = useId()
   const locale = useLocale(value => value.active)
   const container = useRef<HTMLDivElement>(null)
-  const restore = useRef<{ scrollTop: number; target: DetailTarget | null } | null>(null)
+  const restore = useRef<{
+    scrollTop: number
+    target: DetailTarget | null
+    focus?: readonly string[]
+  } | null>(null)
   const view = useProjection('timeline')
   const settings = useSettings(value => value.value)
   const state = useStore(value => value)
@@ -82,14 +99,22 @@ export function Panel({
     if (root === null || page === null) return
     restore.current = null
     const target = page.target
-    const control =
+    let control: HTMLButtonElement | null =
       target === null
         ? root.querySelector<HTMLButtonElement>('[data-detail-back]')
-        : [...root.querySelectorAll<HTMLButtonElement>('[data-task-id],[data-report-id]')].find(button =>
+        : ([...root.querySelectorAll<HTMLButtonElement>('[data-task-id],[data-report-id]')].find(button =>
           target.kind === 'task'
             ? button.dataset.taskId === target.task && button.dataset.treeId === target.tree
             : button.dataset.reportId === target.report,
-        )
+        ) ?? null)
+    if (control === null) {
+      for (const selector of page.focus ?? []) {
+        const fallback = root.querySelector<HTMLButtonElement>(selector)
+        if (fallback === null) continue
+        control = fallback
+        break
+      }
+    }
     // Child links return inside their disclosure; focus must not change the saved time position.
     control?.closest('details')?.setAttribute('open', '')
     ;(root.querySelector<HTMLElement>('.timeline-detail-scroll') ?? root).scrollTop = page.scrollTop
@@ -122,6 +147,17 @@ export function Panel({
     if (page === undefined) return
     back(page)
   }, [back, page])
+  const closeTaskPage = useCallback((): void => {
+    const current = pages.at(-1)
+    /* v8 ignore next -- lifecycle actions render only on an open task page */
+    if (current === undefined) return
+    restore.current = {
+      scrollTop: current.scrollTop,
+      target: null,
+      focus: ['[data-task-add]', '[data-tree-actions]', '[role=tabpanel]'],
+    }
+    actions.update({ details: { ...state.details, [state.tab]: pages.slice(0, -1) } })
+  }, [actions, pages, state.details, state.tab])
   const openTask = useCallback((tree: Tree['id'], task: Task['id']): void => {
     open({ kind: 'task', tree, task })
   }, [open])
@@ -203,6 +239,9 @@ export function Panel({
               back={closePage}
               open={open}
               requestTask={requestTask}
+              removeTask={removeTask}
+              deleteTask={deleteTask}
+              taskClosed={closeTaskPage}
               playback={playback}
               setPriority={setPriority}
               annotate={annotate}
@@ -224,6 +263,7 @@ export function Panel({
               update={actions.update}
               toggle={actions.toggle}
               openTask={openTask}
+              addTask={addTask}
               requestTask={requestTask}
               playback={playback}
               running={running}

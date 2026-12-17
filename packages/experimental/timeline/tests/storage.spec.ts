@@ -8,11 +8,14 @@ import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { Peer, type ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { reportId, taskId, treeId, treeSchema } from '../src/records.ts'
-import { patchTasks } from '../src/tasks.ts'
-import { MAX_ANNOTATIONS } from '../src/policy.ts'
-import { TIMELINE_CHANNEL, TIMELINE_EDIT, TIMELINE_LOCALE } from '../src/protocol.ts'
+import { measureAll, patchTasks } from '../src/tasks.ts'
+import { languageText, MAX_ANNOTATIONS } from '../src/policy.ts'
+import { editRequestSchema, TIMELINE_CHANNEL, TIMELINE_EDIT, TIMELINE_LOCALE } from '../src/protocol.ts'
 import type { TimelineRecordMap } from '../src/records.ts'
+import type { Config } from '../src/config.ts'
 import { setup } from './fixture.ts'
+
+const work = treeId.parse('work')
 
 const fixtures: Awaited<ReturnType<typeof setup>>[] = []
 afterEach(async () => {
@@ -26,8 +29,8 @@ async function memoryContext(): Promise<Context> {
   return ctx
 }
 
-async function fixture() {
-  const value = await setup({ intervalMs: 86400000 })
+async function fixture(config: Partial<Config> = {}) {
+  const value = await setup({ intervalMs: 86400000, ...config })
   fixtures.push(value)
   return value
 }
@@ -131,8 +134,19 @@ describe('public Timeline storage', () => {
       f.ctx.provide('settings', { describe: () => [{ ns: 'locale', value: { preference: 'fr' } }] } as never)
       expect(await planning()).toContain('discussion replies in Français')
       expect(await rpc(TIMELINE_EDIT, input, signal, owner)).toMatchObject({ ok: true, value: { removed: false } })
+      const addInput = {
+        action: 'add-task',
+        sessionId: f.agent.session.id,
+        tree: work,
+        requestId: 'rpc-add',
+        title: 'RPC task',
+      }
       for (const [method, peer] of [['unknown', owner], [TIMELINE_EDIT, viewer]] as const)
         expect(await rpc(method, input, signal, peer)).toMatchObject({ ok: false, error: { code: 'timeline/forbidden' } })
+      expect(await rpc(TIMELINE_EDIT, addInput, signal, viewer))
+        .toMatchObject({ ok: false, error: { code: 'timeline/forbidden' } })
+      expect(await rpc(TIMELINE_EDIT, addInput, signal, owner))
+        .toMatchObject({ ok: false, error: { code: 'timeline/request-failed', message: 'Unknown task tree' } })
       expect(await rpc(TIMELINE_EDIT, {}, signal, owner)).toMatchObject({ ok: false, error: { code: 'timeline/request-failed' } })
       await expect(rpc(TIMELINE_EDIT, input, AbortSignal.abort(new Error('Edit canceled')), owner)).rejects.toThrow('Edit canceled')
       vi.spyOn(f.ctx.timeline, 'edit').mockRejectedValueOnce('Unknown transport failure')
@@ -237,5 +251,342 @@ describe('public Timeline storage', () => {
       }),
     ).rejects.toThrow('Invalid Timeline update')
     expect(f.ctx.timeline.stateOf(other).view.trees).toEqual([])
+  })
+  it('adds, retires, and permanently deletes tasks through owner edits', async () => {
+    const f = await fixture()
+    const session = f.agent.session
+    const id = session.id
+    await f.ctx.timeline.append(session, 'plugin:timeline/tree', tree(session))
+    const view = () => f.ctx.timeline.stateOf(session).view
+    const tasks = () => view().trees[0]?.tasks ?? []
+    const add = (requestId: string, title: string, extra: object = {}) =>
+      f.ctx.timeline.edit({ action: 'add-task', sessionId: id, tree: work, requestId, title, ...extra })
+    const groupResult = await add('add-group', 'Group', { parent: null })
+    if (groupResult.action !== 'add-task') throw new Error('Missing add result')
+    const group = groupResult.task
+    expect(group).toMatch(/^task-[0-9a-f]{16}$/u)
+    expect(groupResult).toEqual({ action: 'add-task', tree: work, task: group })
+    const childResult = await add('add-child', 'Child', { parent: group, weight: 2.5 })
+    if (childResult.action !== 'add-task') throw new Error('Missing child result')
+    const child = childResult.task
+    const grandchildResult = await add('add-grandchild', 'Grandchild', { parent: child })
+    if (grandchildResult.action !== 'add-task') throw new Error('Missing grandchild result')
+    const grandchild = grandchildResult.task
+    const keepResult = await add('add-keep', 'Keep')
+    if (keepResult.action !== 'add-task') throw new Error('Missing keep result')
+    const keep = keepResult.task
+    const doomedResult = await add('add-doomed', 'Doomed')
+    if (doomedResult.action !== 'add-task') throw new Error('Missing doomed result')
+    const doomed = doomedResult.task
+    const doomedChildResult = await add('add-doomed-child', 'Doomed child', { parent: doomed })
+    if (doomedChildResult.action !== 'add-task') throw new Error('Missing doomed child result')
+    const doomedChild = doomedChildResult.task
+    expect(tasks().find(task => task.id === group)).toMatchObject({
+      parent: null,
+      status: 'pending',
+      timeShare: 1,
+    })
+    expect(tasks().find(task => task.id === child)).toMatchObject({ parent: group, timeShare: 2.5 })
+
+    const seeded = await executeTool(f.ctx, {
+      name: 'timeline_tasks',
+      arguments: {
+        tree: work,
+        tasks: [
+          { id: keep, status: 'active', done: [1, 2], note: 'Keep started.' },
+          { id: doomedChild, status: 'done', note: 'Doomed child finished.' },
+        ],
+      },
+      callId: ToolCallId('panel-seed-progress'),
+      agent: f.agent,
+      signal: new AbortController().signal,
+    })
+    expect(seeded.isError).not.toBe(true)
+    expect(measureAll(tasks()).get(null)?.progress).toBeCloseTo(0.5, 14)
+
+    const note = (value: number) => `note-${value.toString(16).padStart(16, '0')}`
+    const targets = [
+      [note(1), { kind: 'task' as const, tree: work, task: child }],
+      [note(2), { kind: 'task' as const, tree: work, task: keep }],
+      [note(3), { kind: 'tree' as const, tree: work }],
+      [note(5), { kind: 'task' as const, tree: work, task: doomed }],
+      [note(6), { kind: 'task' as const, tree: work, task: doomedChild }],
+    ] as const
+    for (const [annotationId, target] of targets) {
+      await f.ctx.timeline.edit({
+        action: 'annotate',
+        sessionId: id,
+        id: annotationId,
+        target,
+        text: 'Check this task.',
+      })
+    }
+    for (const [annotationId, target] of [
+      [note(4), { kind: 'task' as const, tree: work, task: child }],
+      [note(7), { kind: 'task' as const, tree: work, task: doomed }],
+    ] as const) {
+      await f.ctx.timeline.edit({
+        action: 'control',
+        sessionId: id,
+        target,
+        id: annotationId,
+        intent: 'pause',
+        text: 'Pause this task.',
+      })
+    }
+
+    const removed = await f.ctx.timeline.edit({
+      action: 'remove-task',
+      sessionId: id,
+      tree: work,
+      task: group,
+      requestId: 'remove-group',
+    })
+    expect(removed).toEqual({ action: 'remove-task', tree: work, task: group })
+    expect(tasks().filter(task => [group, child, grandchild].includes(task.id)).map(task => task.status))
+      .toEqual(['retired', 'retired', 'retired'])
+    expect(
+      tasks().filter(task => [group, child, grandchild].includes(task.id)).every(task => task.history.length > 0),
+    ).toBe(true)
+    expect(measureAll(tasks()).get(null)?.progress).toBeCloseTo(0.75, 14)
+    expect(view().annotations.map(annotation => annotation.id)).toEqual([
+      note(1),
+      note(2),
+      note(3),
+      note(5),
+      note(6),
+      note(4),
+      note(7),
+    ])
+    const treeRecords = () => f.records.filter(record => record.type === 'plugin:timeline/tree').length
+    const beforeNoop = treeRecords()
+    await f.ctx.timeline.edit({
+      action: 'remove-task',
+      sessionId: id,
+      tree: work,
+      task: group,
+      requestId: 'remove-group-again',
+    })
+    expect(treeRecords()).toBe(beforeNoop)
+
+    const deleted = await f.ctx.timeline.edit({
+      action: 'delete-task',
+      sessionId: id,
+      tree: work,
+      task: doomed,
+      requestId: 'delete-doomed',
+    })
+    expect(deleted).toEqual({ action: 'delete-task', tree: work, task: doomed })
+    expect(tasks().some(task => task.id === doomed || task.id === doomedChild)).toBe(false)
+    expect(view().annotations.map(annotation => annotation.id)).toEqual([
+      note(1),
+      note(2),
+      note(3),
+      note(4),
+    ])
+    expect(measureAll(tasks()).get(null)?.progress).toBeCloseTo(0.5, 14)
+    expect(tasks().find(task => task.id === keep)?.history.length).toBeGreaterThan(1)
+
+    const concurrentId = 'add-concurrent'
+    const concurrent = await Promise.all([
+      add(concurrentId, 'Concurrent', { parent: null, weight: 3 }),
+      add(concurrentId, 'Concurrent', { parent: null, weight: 3 }),
+    ])
+    expect(concurrent[0]).toEqual(concurrent[1])
+    if (concurrent[0].action !== 'add-task') throw new Error('Missing concurrent result')
+    expect(tasks().filter(task => task.title === 'Concurrent')).toHaveLength(1)
+    await expect(add(concurrentId, 'Different', { parent: null, weight: 3 }))
+      .rejects.toThrow('different task content')
+
+    const removeMeResult = await add('add-remove-me', 'Remove me')
+    if (removeMeResult.action !== 'add-task') throw new Error('Missing removal result')
+    const deleteRequest = {
+      action: 'delete-task' as const,
+      sessionId: id,
+      tree: work,
+      task: removeMeResult.task,
+      requestId: 'delete-concurrent',
+    }
+    const deletions = await Promise.all([
+      f.ctx.timeline.edit(deleteRequest),
+      f.ctx.timeline.edit(deleteRequest),
+    ])
+    expect(deletions).toEqual([
+      { action: 'delete-task', tree: work, task: removeMeResult.task },
+      { action: 'delete-task', tree: work, task: removeMeResult.task },
+    ])
+    expect(tasks().some(task => task.id === removeMeResult.task)).toBe(false)
+    await expect(f.ctx.timeline.edit({ ...deleteRequest, requestId: 'delete-missing-again' }))
+      .rejects.toThrow('Unknown task')
+
+    const beforeErrors = structuredClone(view())
+    await expect(add('bad-parent', 'Orphan', { parent: taskId.parse('missing') }))
+      .rejects.toThrow('Unknown parent missing')
+    await expect(f.ctx.timeline.edit({
+      action: 'remove-task',
+      sessionId: id,
+      tree: work,
+      task: taskId.parse('missing'),
+      requestId: 'remove-missing',
+    })).rejects.toThrow('Unknown task')
+    await expect(f.ctx.timeline.edit({
+      action: 'delete-task',
+      sessionId: id,
+      tree: work,
+      task: taskId.parse('missing'),
+      requestId: 'delete-missing',
+    })).rejects.toThrow('Unknown task')
+    await expect(f.ctx.timeline.edit({
+      action: 'add-task',
+      sessionId: id,
+      tree: treeId.parse('missing'),
+      requestId: 'missing-tree',
+      title: 'Missing tree',
+    })).rejects.toThrow('Unknown task tree')
+    expect(view()).toEqual(beforeErrors)
+    for (const invalid of [
+      { action: 'add-task', sessionId: id, tree: work, requestId: 'bad-weight', title: 'Bad', weight: 0 },
+      { action: 'add-task', sessionId: id, tree: work, requestId: '', title: 'Bad' },
+      { action: 'add-task', sessionId: id, tree: work, requestId: 'bad-extra', title: 'Bad', extra: 1 },
+      { action: 'remove-task', sessionId: id, tree: work, task: group, requestId: 'bad-extra', extra: 1 },
+    ]) expect(editRequestSchema.safeParse(invalid).success).toBe(false)
+  })
+  it('rejects reusing a task request identity for another task, tree, or action without changing state', async () => {
+    const f = await fixture()
+    const session = f.agent.session
+    const id = session.id
+    await f.ctx.timeline.append(session, 'plugin:timeline/tree', tree(session))
+    const view = () => f.ctx.timeline.stateOf(session).view
+    const addA = await f.ctx.timeline.edit({
+      action: 'add-task',
+      sessionId: id,
+      tree: work,
+      requestId: 'identity-a',
+      title: 'First task',
+    })
+    const addB = await f.ctx.timeline.edit({
+      action: 'add-task',
+      sessionId: id,
+      tree: work,
+      requestId: 'identity-b',
+      title: 'Second task',
+    })
+    if (addA.action !== 'add-task' || addB.action !== 'add-task') throw new Error('Missing add results')
+    const removed = await f.ctx.timeline.edit({
+      action: 'remove-task',
+      sessionId: id,
+      tree: work,
+      task: addA.task,
+      requestId: 'remove-a',
+    })
+    expect(removed).toEqual({ action: 'remove-task', tree: work, task: addA.task })
+    const before = structuredClone(view())
+    await expect(f.ctx.timeline.edit({
+      action: 'remove-task',
+      sessionId: id,
+      tree: work,
+      task: addB.task,
+      requestId: 'remove-a',
+    })).rejects.toThrow('different task or action')
+    expect(view()).toEqual(before)
+    await expect(f.ctx.timeline.edit({
+      action: 'delete-task',
+      sessionId: id,
+      tree: work,
+      task: addA.task,
+      requestId: 'remove-a',
+    })).rejects.toThrow('different task or action')
+    expect(view()).toEqual(before)
+    await expect(f.ctx.timeline.edit({
+      action: 'add-task',
+      sessionId: id,
+      tree: work,
+      requestId: 'remove-a',
+      title: 'Reused action',
+    })).rejects.toThrow('different task or action')
+    expect(view()).toEqual(before)
+    const repeated = await f.ctx.timeline.edit({
+      action: 'remove-task',
+      sessionId: id,
+      tree: work,
+      task: addA.task,
+      requestId: 'remove-a',
+    })
+    expect(repeated).toEqual(removed)
+    expect(view()).toEqual(before)
+
+    const other = treeId.parse('other')
+    await f.ctx.timeline.append(session, 'plugin:timeline/tree', {
+      version: 1,
+      sessionId: id,
+      callId: 'other-tree',
+      tree: treeSchema.parse({
+        id: other,
+        title: 'Other',
+        description: '',
+        tasks: [],
+        createdAt: 1,
+      }),
+    })
+    const beforeTreeReuse = structuredClone(view())
+    await expect(f.ctx.timeline.edit({
+      action: 'remove-task',
+      sessionId: id,
+      tree: other,
+      task: addA.task,
+      requestId: 'remove-a',
+    })).rejects.toThrow('another tree')
+    expect(view()).toEqual(beforeTreeReuse)
+  })
+  it('writes the removal note in the configured Timeline language', async () => {
+    const fixed = await fixture({ language: 'ja' })
+    const session = fixed.agent.session
+    const id = session.id
+    await fixed.ctx.timeline.append(session, 'plugin:timeline/tree', tree(session))
+    const added = await fixed.ctx.timeline.edit({
+      action: 'add-task',
+      sessionId: id,
+      tree: work,
+      requestId: 'ja-add',
+      title: 'Localized note',
+    })
+    if (added.action !== 'add-task') throw new Error('Missing add result')
+    await fixed.ctx.timeline.edit({
+      action: 'remove-task',
+      sessionId: id,
+      tree: work,
+      task: added.task,
+      requestId: 'ja-remove',
+    })
+    expect(
+      fixed.ctx.timeline.stateOf(session).view.trees[0]?.tasks.find(task => task.id === added.task)?.note,
+    ).toBe(languageText.ja.taskRemoved)
+
+    const chat = await fixture({ language: 'chat' })
+    chat.ctx.provide('settings', {
+      describe: () => [{ ns: 'locale', value: { preference: 'zh-CN' } }],
+    } as never)
+    const chatSession = chat.agent.session
+    const chatId = chatSession.id
+    await chat.ctx.timeline.append(chatSession, 'plugin:timeline/tree', tree(chatSession))
+    const chatAdded = await chat.ctx.timeline.edit({
+      action: 'add-task',
+      sessionId: chatId,
+      tree: work,
+      requestId: 'chat-add',
+      title: 'Chat language note',
+    })
+    if (chatAdded.action !== 'add-task') throw new Error('Missing chat add result')
+    await chat.ctx.timeline.edit({
+      action: 'remove-task',
+      sessionId: chatId,
+      tree: work,
+      task: chatAdded.task,
+      requestId: 'chat-remove',
+    })
+    expect(
+      chat.ctx.timeline.stateOf(chatSession).view.trees[0]?.tasks
+        .find(task => task.id === chatAdded.task)?.note,
+    ).toBe(languageText['zh-CN'].taskRemoved)
   })
 })

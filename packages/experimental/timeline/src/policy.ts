@@ -19,46 +19,57 @@ export type Language = (typeof languages)[number]
 /** One language supported for Timeline model output. */
 export type OutputLanguage = (typeof outputLanguages)[number]
 /** Native names also identify the required language in model instructions. */
-export const languageText: Record<OutputLanguage, { label: string; noActivity: string; priority: string }> = {
+export const languageText: Record<
+  OutputLanguage,
+  { label: string; noActivity: string; priority: string; taskRemoved: string }
+> = {
   en: {
     label: 'English',
     noActivity: 'No activity.',
     priority: 'Timeline priority changed',
+    taskRemoved: 'Removed from the plan in the Timeline panel.',
   },
   'zh-CN': {
     label: '简体中文',
     noActivity: '无活动。',
     priority: '时间线优先级已更改',
+    taskRemoved: '在时间线面板中从计划移除。',
   },
   ja: {
     label: '日本語',
     noActivity: '活動はありません。',
     priority: 'タスクの優先度が変更されました',
+    taskRemoved: 'タイムラインパネルで計画から外しました。',
   },
   es: {
     label: 'Español',
     noActivity: 'Sin actividad.',
     priority: 'Cambió la prioridad de las tareas',
+    taskRemoved: 'Se quitó del plan en el panel de Cronología.',
   },
   fr: {
     label: 'Français',
     noActivity: 'Aucune activité.',
     priority: 'La priorité des tâches a changé',
+    taskRemoved: 'Retiré du plan dans le panneau Chronologie.',
   },
   de: {
     label: 'Deutsch',
     noActivity: 'Keine Aktivität.',
     priority: 'Aufgabenpriorität geändert',
+    taskRemoved: 'Im Zeitverlauf-Panel aus dem Plan entfernt.',
   },
   ru: {
     label: 'Русский',
     noActivity: 'Нет активности.',
     priority: 'Приоритет задач изменён',
+    taskRemoved: 'Убрано из плана на панели «Хронология».',
   },
   pt: {
     label: 'Português (Brasil)',
     noActivity: 'Sem atividade.',
     priority: 'A prioridade das tarefas mudou',
+    taskRemoved: 'Removido do plano no painel Linha do tempo.',
   },
 }
 /** Supported counts of displayed decimal places. */

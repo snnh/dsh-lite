@@ -9,6 +9,7 @@ import Commands from '@deepseek-ai/dsh-commands'
 import FsLocal from '@deepseek-ai/dsh-fs-local'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { Checkpoint } from '../src/checkpoint.ts'
+import { taskId } from '../src/records.ts'
 import { Adapter, setup } from './fixture.ts'
 import checkpoint from './checkpoint.timeline.json' with { type: 'json' }
 
@@ -137,6 +138,44 @@ describe('task-tree transfer through public storage', () => {
     expect(new Set(view().annotations.map(note => note.id)).size).toBe(2)
     await imported(f, 'another-copy', true)
     expect(view().trees).toHaveLength(2)
+  })
+  it('applies panel task edits to an imported checkpoint and keeps them when the checkpoint is reused', async () => {
+    const f = await fixture()
+    const first = await imported(f)
+    if (first.action !== 'import') throw new Error('Missing import result')
+    const view = () => f.ctx.timeline.stateOf(f.agent.session).view
+    const added = await f.ctx.timeline.edit({
+      action: 'add-task',
+      sessionId: f.agent.session.id,
+      tree: first.tree,
+      requestId: 'checkpoint-add',
+      title: 'Manual follow-up',
+      parent: taskId.parse('recovery'),
+      weight: 0.5,
+    })
+    if (added.action !== 'add-task') throw new Error('Missing add result')
+    await f.ctx.timeline.edit({
+      action: 'remove-task',
+      sessionId: f.agent.session.id,
+      tree: first.tree,
+      task: taskId.parse('docs'),
+      requestId: 'checkpoint-retire',
+    })
+    await f.ctx.timeline.edit({
+      action: 'delete-task',
+      sessionId: f.agent.session.id,
+      tree: first.tree,
+      task: taskId.parse('verify'),
+      requestId: 'checkpoint-delete',
+    })
+    const ids = ['recovery', 'read', 'access', 'docs', added.task]
+    expect(view().trees[0]?.tasks.map(task => task.id)).toEqual(ids)
+    expect(view().trees[0]?.tasks.find(task => task.id === 'docs')?.status).toBe('retired')
+    expect(view().annotations).toEqual([])
+    const repeated = await imported(f, 'checkpoint-two')
+    expect(repeated).toMatchObject({ action: 'import', tree: first.tree, reused: true })
+    expect(view().trees[0]?.tasks.map(task => task.id)).toEqual(ids)
+    expect(view().trees[0]?.tasks.find(task => task.id === added.task)?.timeShare).toBe(0.5)
   })
   it('removes only the selected tree, immediately notifies the conversation, and keeps stale import retries removed after restart decoding', async () => {
     const f = await fixture()

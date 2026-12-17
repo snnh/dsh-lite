@@ -50,6 +50,12 @@ In the sidebar, open **Timeline** and select the **Reports** tab to browse the r
 
 Open a task or report to ask a question or give feedback in **Discussion**. Switching views keeps the draft in the current session view. The saved discussion and the agent’s reply stay with that item. **All discussions in this session** at the bottom of the **Task Tree** and **Reports** tabs lists the discussions of every task tree and report, newest first. Set a task’s priority to help the agent choose what to work on next. You can also ask the agent to pause or continue a task or a whole tree.
 
+### Add or remove tasks
+
+Use **Add task** in the task tree to add a task with a title, an optional parent task, and an optional weight. The host assigns the task ID, and the tree’s task limit applies. Panel changes appear in the same plan and history as agent updates.
+
+In a task’s details, **Remove task** hides the task and its subtasks from the plan while keeping their history. **Delete task permanently** removes the task, its subtasks, and their discussions and control requests; this cannot be undone. The agent can also retire tasks with `timeline_tasks` by setting `status` to `retired` with `subtree: true`, or delete them permanently with `delete: true`.
+
 ### Move a task tree
 
 Use **Fork session** to continue work in a separate session. The fork keeps the task trees, saved progress, and discussions at the selected point. It starts a new report history. Pending pause and continue requests stay in the source session.
@@ -78,7 +84,7 @@ Edit **Task writing guidance** for task titles and details, **Instructions for a
 
 Timeline writes task and report changes to the Session log. The Session projection restores the plan, reports, and discussions when you reopen it. The agent that owns the plan records updates from delegated workers. The report scheduler adapts ideas from [dsh-progress-check](https://github.com/kermanx/dsh-progress-check), under the MIT license.
 
-The [Connection service](../../client/connection/README.md#browser-authentication-and-request-trust) mounts the Timeline RPC channel when the Web server is available. Timeline accepts edits and browser language updates from an authenticated owner.
+The [Connection service](../../client/connection/README.md#browser-authentication-and-request-trust) mounts the Timeline RPC channel when the Web server is available. Timeline accepts edits and browser language updates from an authenticated owner. Panel task additions, retirements, and permanent deletions write replayable tree records; permanent deletion also removes discussions and control requests that target the deleted tasks.
 
 </details>
 
@@ -100,7 +106,7 @@ The [Connection service](../../client/connection/README.md#browser-authenticatio
 
 #### What the model sees
 
-The agent uses `timeline_tree` and `timeline_tasks` to plan and update work. It uses `timeline_pull` to find unfinished work, `timeline_read` to inspect the plan, and `timeline_reply` to answer a discussion. Timeline supplies the current plan, reminders after missed updates, and notices when a task enters or leaves P0 or when you delete a task tree. If **Replace Todo tools** is on, Timeline takes the place of Todo. Workers report their results to the agent that owns the plan.
+The agent uses `timeline_tree` and `timeline_tasks` to plan and update work. It uses `timeline_pull` to find unfinished work, `timeline_read` to inspect the plan, and `timeline_reply` to answer a discussion. `timeline_tasks` keeps retired tasks and their history, while `delete: true` permanently removes tasks, their descendants, and their discussions and control requests. Timeline supplies the current plan, reminders after missed updates, and notices when a task enters or leaves P0 or when you delete a task tree. If **Replace Todo tools** is on, Timeline takes the place of Todo. Workers report their results to the agent that owns the plan.
 
 #### Token effect
 
@@ -116,6 +122,7 @@ Enabling Timeline adds tools and planning guidance to subsequent requests. The f
 
 - The timeline shows up to seven days of reports at a time and up to 512 discussions. The Session log retains report history outside the visible range.
 - A task update writes the current tree to the Session log, up to 2 MiB per write. Revisions keep the description and progress at each edit and show a short preview when details change.
+- Permanent task deletion cannot be undone. Subtasks and their discussions and control requests are removed; use **Remove task** to hide work while keeping history.
 - Pause and continue controls ask the agent to update the plan at a safe checkpoint. Use Harness Stop to stop an active turn.
 - When several Timeline installations share a composition, the one nearest to an agent's scope manages it, under a native or PTC tool root alike.
 

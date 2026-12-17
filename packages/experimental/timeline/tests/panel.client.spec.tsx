@@ -16,7 +16,12 @@ import type { TimelineView } from '../src/records.ts'
 import { patchTasks, recordTaskHistory } from '../src/tasks.ts'
 import { Config, liveConfig } from '../src/config.ts'
 import type { ProgressPrecision } from '../src/policy.ts'
-import type { AnnotationRequest } from '../src/client/actions.ts'
+import type {
+  AddTaskRequest,
+  AnnotationRequest,
+  DeleteTaskRequest,
+  RemoveTaskRequest,
+} from '../src/client/actions.ts'
 import type { TreeTransferActions } from '../src/client/TreeTransfer.tsx'
 import checkpoint from './checkpoint.timeline.json' with { type: 'json' }
 import { treeId } from '../src/records.ts'
@@ -24,7 +29,7 @@ import { treeId } from '../src/records.ts'
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   MarkdownText: ({ text }: { text: string }) => <div>{text}</div>,
   Button: forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement>>((props, ref) => (
-    <button {...props} ref={ref} />
+    <button type="button" {...props} ref={ref} />
   )),
   Tag: ({ children, tone }: { children: ReactNode; tone: string }) => (
     <span data-tone={tone}>{children}</span>
@@ -37,6 +42,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   IconDownloadOutlineRegular: () => <span />,
   IconPlusOutlineRegular: () => <span />,
   IconTrashOutlineRegular: () => <span />,
+  IconArchiveOffOutlineRegular: () => <span />,
   IconPauseOutlineRegular: () => <span data-icon="pause" />,
   IconPlayOutlineRegular: () => <span data-icon="play" />,
   IconListPenOutlineRegular: () => <span />,
@@ -153,6 +159,9 @@ const removeTree = vi.fn<TreeTransferActions['removeTree']>()
 const annotate = vi
   .fn<(request: AnnotationRequest) => Promise<{ notified: boolean }>>()
   .mockResolvedValue({ notified: true })
+const addTask = vi.fn<(request: AddTaskRequest) => Promise<void>>().mockResolvedValue(undefined)
+const removeTask = vi.fn<(request: RemoveTaskRequest) => Promise<void>>().mockResolvedValue(undefined)
+const deleteTask = vi.fn<(request: DeleteTaskRequest) => Promise<void>>().mockResolvedValue(undefined)
 function Fixture({
   factors = [5, 12, 24],
   decimals = 2,
@@ -210,6 +219,9 @@ function Fixture({
     requestTask,
     setPriority,
     annotate,
+    addTask,
+    removeTask,
+    deleteTask,
     importTree,
     removeTree,
     actions: store.actions,
@@ -924,6 +936,9 @@ describe('the Task Tree and Timeline tabs', () => {
         requestTask={requestTask}
         playback={{ annotations: [], trees: view.trees, now }}
         setPriority={setPriority}
+        removeTask={removeTask}
+        deleteTask={deleteTask}
+        taskClosed={vi.fn()}
         annotate={annotate}
         t={key => en[key as TimelineKey]}
       />,
@@ -1173,6 +1188,9 @@ describe('the Task Tree and Timeline tabs', () => {
       requestTask: vi.fn().mockResolvedValue(undefined),
       playback: { annotations: [], trees: view.trees, now },
       setPriority,
+      removeTask,
+      deleteTask,
+      taskClosed: vi.fn(),
       annotate,
       t: (key: TimelineKey, values?: Record<string, string | number>) =>
         en[key].replace(/\{(\w+)\}/gu, (token, field: string) => String(values?.[field] ?? token)),
@@ -1427,5 +1445,143 @@ describe('the Task Tree and Timeline tabs', () => {
     fireEvent.keyDown(tasks, { key: 'End' })
     expect(timeline.getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(timeline)
+  })
+  it('adds a task with a parent and weight, validates input, and restores focus after cancel', async () => {
+    const pending = Promise.withResolvers<undefined>()
+    addTask.mockReturnValueOnce(pending.promise.then(() => undefined))
+    render(<Fixture />)
+    const addButton = screen.getByRole<HTMLButtonElement>('button', { name: en.addTask })
+    fireEvent.click(addButton)
+    const form = screen.getByRole('form', { name: en.addTask })
+    const title = within(form).getByLabelText(en.taskTitle)
+    const submit = within(form).getByRole<HTMLButtonElement>('button', { name: en.addTask })
+    expect(submit.disabled).toBe(true)
+    fireEvent.change(title, { target: { value: '  Manual check  ' } })
+    fireEvent.change(within(form).getByLabelText(en.taskParent), { target: { value: 'group' } })
+    fireEvent.change(within(form).getByLabelText(en.taskWeight), { target: { value: '0' } })
+    expect(within(form).getByRole('alert').textContent).toBe(en.invalidWeight)
+    expect(submit.disabled).toBe(true)
+    fireEvent.change(within(form).getByLabelText(en.taskWeight), { target: { value: '2.5' } })
+    expect(submit.disabled).toBe(false)
+    fireEvent.click(submit)
+    await waitFor(() => { expect(addTask).toHaveBeenCalledOnce() })
+    const request = addTask.mock.calls[0]?.[0]
+    expect(request).toMatchObject({
+      tree: tree.id,
+      title: 'Manual check',
+      parent: taskId.parse('group'),
+      weight: 2.5,
+    })
+    expect(typeof request?.requestId).toBe('string')
+    expect(request?.requestId.length).toBeGreaterThan(0)
+    expect(within(form).getByRole<HTMLButtonElement>('button', { name: en.saving }).disabled).toBe(true)
+    act(() => { pending.resolve(undefined) })
+    await waitFor(() => { expect(screen.queryByRole('form', { name: en.addTask })).toBeNull() })
+    await waitFor(() => { expect(document.activeElement).toBe(addButton) })
+  })
+  it('cancels the add task form and keeps the request identity through failure', async () => {
+    render(<Fixture />)
+    const addButton = screen.getByRole<HTMLButtonElement>('button', { name: en.addTask })
+    fireEvent.click(addButton)
+    let form = screen.getByRole('form', { name: en.addTask })
+    fireEvent.change(within(form).getByLabelText(en.taskTitle), { target: { value: 'Draft' } })
+    fireEvent.click(within(form).getByRole('button', { name: en.cancel }))
+    expect(screen.queryByRole('form', { name: en.addTask })).toBeNull()
+    expect(document.activeElement).toBe(addButton)
+    expect(addTask).not.toHaveBeenCalled()
+
+    fireEvent.click(addButton)
+    form = screen.getByRole('form', { name: en.addTask })
+    fireEvent.change(within(form).getByLabelText(en.taskTitle), { target: { value: 'Retry me' } })
+    addTask.mockRejectedValueOnce(new Error('Add failed'))
+    fireEvent.click(within(form).getByRole('button', { name: en.addTask }))
+    await waitFor(() => { expect(within(form).getByRole('alert').textContent).toBe(en.addTaskFailed) })
+    const firstRequest = addTask.mock.calls[0]?.[0]
+    addTask.mockResolvedValueOnce(undefined)
+    fireEvent.click(within(form).getByRole('button', { name: en.addTask }))
+    await waitFor(() => { expect(addTask).toHaveBeenCalledTimes(2) })
+    expect(addTask.mock.calls[1]?.[0]).toEqual(firstRequest)
+    await waitFor(() => { expect(screen.queryByRole('form', { name: en.addTask })).toBeNull() })
+  })
+  it('removes a task after confirmation, keeps the dialog through failure, and closes details on success', async () => {
+    render(<Fixture />)
+    fireEvent.click(screen.getByRole('button', { name: /Verify behavior\s*Active/ }))
+    expect(screen.getByRole('heading', { name: 'Verify behavior' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en.removeTask }))
+    const dialog = screen.getByRole('dialog', { name: en.removeTask })
+    expect(within(dialog).getByText(en.removeTaskHint.replace('{title}', 'Verify behavior'))).toBeTruthy()
+    fireEvent.click(within(dialog).getByText(en.cancel))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(removeTask).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: en.removeTask }))
+    const retryDialog = screen.getByRole('dialog', { name: en.removeTask })
+    removeTask.mockRejectedValueOnce(new Error('Removal failed'))
+    fireEvent.click(within(retryDialog).getByRole('button', { name: en.removeTask }))
+    await waitFor(() => { expect(within(retryDialog).getByRole('alert').textContent).toBe(en.removeTaskFailed) })
+    const firstRequest = removeTask.mock.calls[0]?.[0]
+    expect(firstRequest).toMatchObject({ tree: tree.id, task: taskId.parse('check') })
+    expect(typeof firstRequest?.requestId).toBe('string')
+    expect(firstRequest?.requestId.length).toBeGreaterThan(0)
+    const pending = Promise.withResolvers<undefined>()
+    removeTask.mockReturnValueOnce(pending.promise.then(() => undefined))
+    fireEvent.click(within(retryDialog).getByRole('button', { name: en.removeTask }))
+    await waitFor(() => { expect(removeTask).toHaveBeenCalledTimes(2) })
+    expect(removeTask.mock.calls[1]?.[0]).toEqual(firstRequest)
+    const busyDialog = screen.getByRole('dialog', { name: en.removeTask })
+    expect(within(busyDialog).getByText(en.cancel).closest('button')?.disabled).toBe(true)
+    expect(within(busyDialog).getByRole<HTMLButtonElement>('button', { name: en.removeTask }).disabled).toBe(true)
+    act(() => { pending.resolve(undefined) })
+    await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    await waitFor(() => { expect(screen.queryByRole('heading', { name: 'Verify behavior' })).toBeNull() })
+    await waitFor(() => { expect(document.activeElement).toBe(screen.getByRole('button', { name: en.addTask })) })
+  })
+  it('confirms permanent task deletion, explains subtasks and discussions, and retries after failure', async () => {
+    render(<Fixture />)
+    fireEvent.click(screen.getByRole('button', { name: /Verify behavior\s*Active/ }))
+    fireEvent.click(screen.getByRole('button', { name: en.deleteTask }))
+    const dialog = screen.getByRole('dialog', { name: en.deleteTask })
+    const hint = en.deleteTaskHint.replace('{title}', 'Verify behavior')
+    expect(within(dialog).getByText(hint)).toBeTruthy()
+    expect(hint).toContain('subtasks')
+    expect(hint).toContain('discussions')
+    fireEvent.click(within(dialog).getByText(en.cancel))
+    expect(deleteTask).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: en.deleteTask }))
+    const retryDialog = screen.getByRole('dialog', { name: en.deleteTask })
+    deleteTask.mockRejectedValueOnce(new Error('Delete failed'))
+    fireEvent.click(within(retryDialog).getByRole('button', { name: en.deleteTask }))
+    await waitFor(() => { expect(within(retryDialog).getByRole('alert').textContent).toBe(en.deleteTaskFailed) })
+    const firstRequest = deleteTask.mock.calls[0]?.[0]
+    const pending = Promise.withResolvers<undefined>()
+    deleteTask.mockReturnValueOnce(pending.promise.then(() => undefined))
+    fireEvent.click(within(retryDialog).getByRole('button', { name: en.deleteTask }))
+    await waitFor(() => { expect(deleteTask).toHaveBeenCalledTimes(2) })
+    expect(deleteTask.mock.calls[1]?.[0]).toEqual(firstRequest)
+    expect(deleteTask.mock.calls[1]?.[0]).toMatchObject({ tree: tree.id, task: taskId.parse('check') })
+    expect(typeof deleteTask.mock.calls[1]?.[0]?.requestId).toBe('string')
+    expect(deleteTask.mock.calls[1]?.[0]?.requestId.length).toBeGreaterThan(0)
+    const busyDialog = screen.getByRole('dialog', { name: en.deleteTask })
+    expect(within(busyDialog).getByText(en.cancel).closest('button')?.disabled).toBe(true)
+    expect(within(busyDialog).getByRole<HTMLButtonElement>('button', { name: en.deleteTask }).disabled).toBe(true)
+    act(() => { pending.resolve(undefined) })
+    await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    await waitFor(() => { expect(screen.queryByRole('heading', { name: 'Verify behavior' })).toBeNull() })
+    await waitFor(() => { expect(document.activeElement).toBe(screen.getByRole('button', { name: en.addTask })) })
+  })
+  it('disables removing a retired task while keeping permanent deletion available', () => {
+    const retired = treeSchema.parse({
+      ...tree,
+      tasks: tree.tasks.map(task => task.id === 'check' ? { ...task, status: 'retired', note: 'Hidden.' } : task),
+    })
+    render(
+      <Fixture
+        value={{ ...view, trees: [retired] }}
+        initial={{ details: { tasks: [{ target: { kind: 'task', tree: tree.id, task: taskId.parse('check') }, scrollTop: 0 }], timeline: [] } }}
+      />,
+    )
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: en.removeTask }).disabled).toBe(true)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: en.deleteTask }).disabled).toBe(false)
   })
 })

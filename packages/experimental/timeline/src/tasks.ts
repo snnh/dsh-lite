@@ -50,60 +50,85 @@ export function patchTasks(
   const patches = patchSchema.array().min(1).max(limit).parse(input)
   const tasks = new Map(previous.map(task => [task.id, task]))
   const seen = new Set<Task['id']>()
-  for (const patch of patches) {
-    if (patch.subtree === true && patch.status !== 'retired')
-      throw new Error('subtree:true requires status:"retired" and a note to retire the branch')
-    if (seen.has(patch.id)) throw new Error(`Duplicate task ${patch.id}`)
-    seen.add(patch.id)
-    const before = tasks.get(patch.id)
-    const done = patch.done ?? before?.done ?? [0, 1]
-    if (done[0] > done[1]) throw new Error('Completed units cannot exceed total units')
-    const status =
-      patch.status ??
-      (patch.done === undefined
-        ? (before?.status ?? 'pending')
-        : done[0] === done[1]
-          ? 'done'
-          : done[0] > 0
-            ? 'active'
-            : 'pending')
-    if (
-      before !== undefined &&
-      (patch.status !== undefined ||
-        patch.done !== undefined ||
-        patch.parent !== undefined ||
-        patch.timeShare !== undefined ||
-        patch.remaining !== undefined) &&
-      !patch.note?.trim()
-    )
-      throw new Error(`Task ${patch.id} needs a note explaining its change`)
-    if (source === 'edit' && ['blocked', 'paused', 'retired'].includes(status) && !patch.note?.trim() && before?.status !== status)
-      throw new Error(`Task ${patch.id} needs a reason`)
-    if (before?.status === 'retired' && patch.status === undefined)
-      throw new Error('Restoring a task needs an explicit status')
-    const task = taskSchema.parse({
-      id: patch.id,
-      parent: patch.parent === undefined ? (before?.parent ?? null) : patch.parent,
-      title: patch.title ?? before?.title,
-      description: patch.description ?? before?.description ?? '',
-      status,
-      done: status === 'done' ? [done[1], done[1]] : done,
-      timeShare: patch.timeShare ?? before?.timeShare ?? 1,
-      remaining:
-        status === 'done' ? 0 : patch.remaining === undefined ? (before?.remaining ?? null) : patch.remaining,
-      mode: patch.mode ?? before?.mode ?? 'serial',
-      note: patch.note ?? before?.note ?? '',
-      details: patch.details ?? before?.details ?? '',
-      priority: before?.priority ?? null,
-      history: before?.history ?? [],
-      createdAt: before?.createdAt ?? at,
-      updatedAt: at,
-    })
-    if (status === 'pending' && task.done[0] !== 0)
-      throw new Error('Pending tasks cannot have completed units')
-    if (status === 'done' && patch.remaining !== undefined && patch.remaining !== 0)
-      throw new Error('Done tasks have no remaining work')
-    tasks.set(task.id, task)
+  if (patches.some(patch => patch.delete === true)) {
+    if (patches.some(patch => patch.delete !== true))
+      throw /* plain-error: tool and storage callers wrap patch errors as TimelineError. */ new Error('Permanent delete cannot be combined with task updates in the same batch')
+    for (const patch of patches) {
+      if (Object.keys(patch).some(key => key !== 'id' && key !== 'delete'))
+        throw /* plain-error: tool and storage callers wrap patch errors as TimelineError. */ new Error('delete:true cannot be combined with other task fields')
+      if (seen.has(patch.id)) throw /* plain-error: tool and storage callers wrap patch errors as TimelineError. */ new Error(`Duplicate task ${patch.id}`)
+      seen.add(patch.id)
+      if (!tasks.has(patch.id)) throw /* plain-error: tool and storage callers wrap patch errors as TimelineError. */ new Error(`Unknown task ${patch.id}`)
+    }
+    const doomed = new Set(patches.map(patch => patch.id))
+    const pending = [...doomed]
+    for (let cursor = 0; cursor < pending.length; cursor++) {
+      const parent = pending[cursor]
+      if (parent === undefined) continue
+      for (const task of tasks.values()) {
+        if (task.parent === parent && !doomed.has(task.id)) {
+          doomed.add(task.id)
+          pending.push(task.id)
+        }
+      }
+    }
+    for (const id of doomed) tasks.delete(id)
+  } else {
+    for (const patch of patches) {
+      if (patch.subtree === true && patch.status !== 'retired')
+        throw new Error('subtree:true requires status:"retired" and a note to retire the branch')
+      if (seen.has(patch.id)) throw /* plain-error: tool and storage callers wrap patch errors as TimelineError. */ new Error(`Duplicate task ${patch.id}`)
+      seen.add(patch.id)
+      const before = tasks.get(patch.id)
+      const done = patch.done ?? before?.done ?? [0, 1]
+      if (done[0] > done[1]) throw new Error('Completed units cannot exceed total units')
+      const status =
+        patch.status ??
+        (patch.done === undefined
+          ? (before?.status ?? 'pending')
+          : done[0] === done[1]
+            ? 'done'
+            : done[0] > 0
+              ? 'active'
+              : 'pending')
+      if (
+        before !== undefined &&
+        (patch.status !== undefined ||
+          patch.done !== undefined ||
+          patch.parent !== undefined ||
+          patch.timeShare !== undefined ||
+          patch.remaining !== undefined) &&
+        !patch.note?.trim()
+      )
+        throw new Error(`Task ${patch.id} needs a note explaining its change`)
+      if (source === 'edit' && ['blocked', 'paused', 'retired'].includes(status) && !patch.note?.trim() && before?.status !== status)
+        throw new Error(`Task ${patch.id} needs a reason`)
+      if (before?.status === 'retired' && patch.status === undefined)
+        throw new Error('Restoring a task needs an explicit status')
+      const task = taskSchema.parse({
+        id: patch.id,
+        parent: patch.parent === undefined ? (before?.parent ?? null) : patch.parent,
+        title: patch.title ?? before?.title,
+        description: patch.description ?? before?.description ?? '',
+        status,
+        done: status === 'done' ? [done[1], done[1]] : done,
+        timeShare: patch.timeShare ?? before?.timeShare ?? 1,
+        remaining:
+          status === 'done' ? 0 : patch.remaining === undefined ? (before?.remaining ?? null) : patch.remaining,
+        mode: patch.mode ?? before?.mode ?? 'serial',
+        note: patch.note ?? before?.note ?? '',
+        details: patch.details ?? before?.details ?? '',
+        priority: before?.priority ?? null,
+        history: before?.history ?? [],
+        createdAt: before?.createdAt ?? at,
+        updatedAt: at,
+      })
+      if (status === 'pending' && task.done[0] !== 0)
+        throw new Error('Pending tasks cannot have completed units')
+      if (status === 'done' && patch.remaining !== undefined && patch.remaining !== 0)
+        throw new Error('Done tasks have no remaining work')
+      tasks.set(task.id, task)
+    }
   }
   if (tasks.size > limit) throw new Error(`At most ${limit} tasks per tree`)
   const parentOf = (id: Task['id']) => {

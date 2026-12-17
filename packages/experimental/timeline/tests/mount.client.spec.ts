@@ -120,6 +120,9 @@ it('mounts and disposes the Timeline surfaces with session-owned actions and set
       panel.requestTask({ action: 'pause', tree: { id: tree, title: 'Plan' } }),
       panel.setPriority({ tree, task, priority: 'P0' }),
       panel.annotate({ id: 'note-one', target: { kind: 'tree', tree }, text: 'Continue checking.' }),
+      panel.addTask({ tree, requestId: 'add-one', title: 'Manual check' }),
+      panel.removeTask({ tree, task, requestId: 'remove-one' }),
+      panel.deleteTask({ tree, task, requestId: 'delete-one' }),
       panel.importTree({ id: 'import-one', content: '{}', copy: false, continue: false }),
       panel.removeTree(tree),
     ]

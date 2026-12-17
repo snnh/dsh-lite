@@ -40,6 +40,11 @@ describe('Timeline labels', () => {
           expect(text).toContain('29.48')
           expect(text).not.toMatch(/\{(?:count|percent)\}/u)
         }
+        for (const key of ['removeTaskHint', 'deleteTaskHint'] as const) {
+          const text = locale.bind('timeline')(key, { title: 'Release check' })
+          expect(text).toContain('Release check')
+          expect(text).not.toMatch(/\{title\}/u)
+        }
       }
       locale.addLanguage({ id: 'it', label: 'Italiano', fallback: 'fr' })
       locale.setLocale('it')

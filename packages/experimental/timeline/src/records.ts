@@ -101,6 +101,7 @@ export const patchSchema = taskSchema
   .extend({
     id: taskId,
     subtree: z.boolean().optional(),
+    delete: z.literal(true).optional(),
   })
   .strict()
 /** Validate a tree and its task records. */
@@ -410,7 +411,7 @@ export const requestRecordSchema = z.object({
  * @returns the identifier for the requested kind of record.
  */
 export function newId(
-  kind: 'tree' | 'report' | 'note',
+  kind: 'tree' | 'report' | 'note' | 'task',
   hex = randomUUID().replaceAll('-', ''),
 ): string {
   return `${kind}-${hex.slice(0, 16)}`

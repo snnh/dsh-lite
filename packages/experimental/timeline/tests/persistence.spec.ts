@@ -157,4 +157,83 @@ describe('session-scoped Timeline persistence', () => {
     expect(current.activeTreeId).toBe(selected)
     expect(current.trees.find(item => item.id === tree)?.tasks[0]?.done).toEqual([3, 3])
   })
+  it('restores panel task additions, retirements, and deletions with their discussions', async () => {
+    const f = await fixture()
+    const session = f.agent.session
+    const id = session.id
+    expect((await call(f, 'timeline_tree', { action: 'start', title: 'Panel edits' })).isError).not.toBe(true)
+    expect(
+      (
+        await call(f, 'timeline_tasks', {
+          tasks: [
+            { id: 'group', title: 'Group' },
+            { id: 'child', parent: 'group', title: 'Child', status: 'active', done: [1, 2] },
+            { id: 'keep', title: 'Keep', status: 'done' },
+          ],
+        })
+      ).isError,
+    ).not.toBe(true)
+    const tree = f.ctx.timeline.stateOf(session).view.activeTreeId
+    if (tree === null) throw new Error('Missing tree')
+    for (const [annotationId, task] of [
+      ['note-0000000000000001', 'child'],
+      ['note-0000000000000002', 'keep'],
+    ] as const) {
+      await f.ctx.timeline.edit({
+        action: 'annotate',
+        sessionId: id,
+        id: annotationId,
+        target: { kind: 'task', tree, task: taskId.parse(task) },
+        text: 'Check this task.',
+      })
+    }
+    await f.ctx.timeline.edit({
+      action: 'control',
+      sessionId: id,
+      target: { kind: 'task', tree, task: taskId.parse('child') },
+      id: 'note-0000000000000003',
+      intent: 'pause',
+      text: 'Pause this branch.',
+    })
+    const added = await f.ctx.timeline.edit({
+      action: 'add-task',
+      sessionId: id,
+      tree,
+      requestId: 'persist-add',
+      title: 'Manual task',
+      weight: 2,
+    })
+    if (added.action !== 'add-task') throw new Error('Missing add result')
+    const later = await f.ctx.timeline.edit({
+      action: 'add-task',
+      sessionId: id,
+      tree,
+      requestId: 'persist-later',
+      title: 'Later task',
+    })
+    if (later.action !== 'add-task') throw new Error('Missing later result')
+    await f.ctx.timeline.edit({
+      action: 'remove-task',
+      sessionId: id,
+      tree,
+      task: later.task,
+      requestId: 'persist-retire',
+    })
+    await f.ctx.timeline.edit({
+      action: 'delete-task',
+      sessionId: id,
+      tree,
+      task: taskId.parse('group'),
+      requestId: 'persist-delete',
+    })
+    const saved = f.ctx.timeline.stateOf(session)
+    expect(saved.view.trees[0]?.tasks.map(task => task.id)).toEqual(['keep', added.task, later.task])
+    expect(saved.view.trees[0]?.tasks.find(task => task.id === later.task)?.status).toBe('retired')
+    expect(saved.view.annotations.map(annotation => annotation.id)).toEqual(['note-0000000000000002'])
+    const next = await restart(f)
+    const current = next.ctx.timeline.stateOf(next.agent.session)
+    expect(current.view).toEqual(saved.view)
+    expect(current.calls).toEqual(saved.calls)
+    expect(current.view.annotations).toEqual(saved.view.annotations)
+  })
 })
