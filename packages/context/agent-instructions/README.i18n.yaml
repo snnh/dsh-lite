@@ -9,35 +9,35 @@
   en: e88163f21938a7e6
   zh: 17acc4af39bd7df0
 /deepseek-ai-dsh-agent-instructions/summary:
-  en: b1a2f5d9e76029fe
-  zh: 1455076337921cec
+  en: 380f26f42debe357
+  zh: 8fb6aac6d9d29477
 /deepseek-ai-dsh-agent-instructions/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
 /deepseek-ai-dsh-agent-instructions/use-this-package:
-  en: af78cfd52acceea4
-  zh: 48f4a55e17df44f6
+  en: ee854a499a7e1d79
+  zh: 2f3ac18fab4886be
 /deepseek-ai-dsh-agent-instructions/use-this-package/what-the-agent-gets:
-  en: 9aebef9e6d0521ed
-  zh: d1469a3e9eb817f1
+  en: afd0a3da49918ff9
+  zh: bcfb7068b2ba6ecc
 /deepseek-ai-dsh-agent-instructions/use-this-package/configuration:
-  en: a655c2ed3ce080cf
-  zh: 3894293c3273cc73
+  en: 23fd2a009b1f2702
+  zh: 60fb9e3768ac8b9d
 /deepseek-ai-dsh-agent-instructions/use-this-package/observing-the-budget:
-  en: 56800ddb29bf4040
-  zh: 8d1ad01e71f14a41
+  en: 0964b5b7bc3a415e
+  zh: b916af20c1f520ad
 /deepseek-ai-dsh-agent-instructions/understand-the-implementation:
   en: 724df7ff6d1d9fea
   zh: 91fb1013eb9178ec
 /deepseek-ai-dsh-agent-instructions/understand-the-implementation/design-concept:
-  en: 4708b51bf8fe86f7
-  zh: 869fc4b1f78383ee
+  en: af985c0d1f133c3b
+  zh: 841db3457b465db1
 /deepseek-ai-dsh-agent-instructions/understand-the-implementation/source-map:
-  en: ddc56464ac8fbadd
-  zh: 46e401c592868264
+  en: b5be01ea64a2e0e0
+  zh: 73524ae62f33c7b5
 /deepseek-ai-dsh-agent-instructions/understand-the-implementation/main-flow:
-  en: d881b9055f823929
-  zh: 87b25f0bf8e204e9
+  en: 256eaaf11c5f03f0
+  zh: f92f057d3301b48b
 /deepseek-ai-dsh-agent-instructions/understand-the-implementation/invariants:
   en: 7f6e9b5356da91fd
   zh: 7b99f255d23d982e
@@ -51,23 +51,23 @@
   en: 41690f63ce8a7e6a
   zh: 6cff922d5afef38f
 /deepseek-ai-dsh-agent-instructions/model-experience/baseline-context/what-the-model-sees:
-  en: 62f9e22243c669c9
-  zh: 464a9835c650e5e3
+  en: b57cf918793517c8
+  zh: 2a30e20414066ac9
 /deepseek-ai-dsh-agent-instructions/model-experience/baseline-context/what-the-model-sees/baseline-instruction-template:
   en: 0ced1c177da6d120
   zh: 6c61efb987e227fe
 /deepseek-ai-dsh-agent-instructions/model-experience/baseline-context/token-effect:
-  en: 595704b013119f94
-  zh: 69a21734895e8d8c
+  en: c9a5b261be1bc020
+  zh: c6deca3be6cd3635
 /deepseek-ai-dsh-agent-instructions/model-experience/baseline-context/kv-cache-effect:
-  en: c611902b9f369d86
-  zh: d7da1dbe6c1ac7f1
+  en: 7889120994e736be
+  zh: fd7f2fabd89549a5
 /deepseek-ai-dsh-agent-instructions/model-experience/newly-discovered-scope-context:
   en: bbf8f11dbb279b78
   zh: eb537ade3fa1e573
 /deepseek-ai-dsh-agent-instructions/model-experience/newly-discovered-scope-context/what-the-model-sees:
-  en: 14e08b592046e78e
-  zh: a4f9d63453c4677e
+  en: f2064495dc08ac12
+  zh: d9278ca2659f494f
 /deepseek-ai-dsh-agent-instructions/model-experience/newly-discovered-scope-context/what-the-model-sees/additional-instruction-template:
   en: 50655306b787c8c6
   zh: bcdc631a35f9de91
@@ -81,8 +81,8 @@
   en: b668990682ea0069
   zh: 6468918ca6b31a45
 /deepseek-ai-dsh-agent-instructions/model-experience/changed-or-removed-instruction-context/what-the-model-sees:
-  en: 6b463c7f7abe9080
-  zh: 4c139ee08097eb09
+  en: 824f5d0eb9a22c56
+  zh: 3eda1284fae69942
 /deepseek-ai-dsh-agent-instructions/model-experience/changed-or-removed-instruction-context/what-the-model-sees/removal-notice:
   en: c78113708e7d7665
   zh: b10dcce1569febae
@@ -93,8 +93,8 @@
   en: 2fbf2175168e8244
   zh: f681f89596f500f5
 /deepseek-ai-dsh-agent-instructions/known-limitations-and-deferred-work:
-  en: be7acb4cb82caa7f
-  zh: 972d7a09a88eb86a
+  en: 97e95149cad7fee7
+  zh: a999f84fcd1d263a
 /deepseek-ai-dsh-agent-instructions/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: 3bb0c20c93f16f98

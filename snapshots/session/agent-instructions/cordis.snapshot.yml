@@ -20,6 +20,7 @@
   name: '@deepseek-ai/dsh-agent-instructions'
   config:
     maxBytes: 65536
+    refreshInstructions: true
     projectRootMarkers:
       - .dsh-project
 

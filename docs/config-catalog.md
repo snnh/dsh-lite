@@ -107,6 +107,12 @@ export interface Config {
    * under the same per-directory trimmed-content dedup; empty disables the overlay.
    */
   localInstructionFileCandidates?: string[]
+  /**
+   * Whether later steps refresh instruction context from filesystem touches, resume reconciliation,
+   * host switches, and compaction. Omitted or false injects only on a new conversation's first
+   * request; true keeps the dynamic workspace-context refresh behavior.
+   */
+  refreshInstructions?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-agent-instructions -->

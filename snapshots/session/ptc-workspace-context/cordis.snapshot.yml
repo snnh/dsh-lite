@@ -27,6 +27,7 @@
   name: '@deepseek-ai/dsh-agent-instructions'
   config:
     maxBytes: 65536
+    refreshInstructions: true
 
 - id: tool-registry-native
   disabled: true

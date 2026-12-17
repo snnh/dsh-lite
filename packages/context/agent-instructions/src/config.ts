@@ -36,6 +36,12 @@ export interface Config {
    * under the same per-directory trimmed-content dedup; empty disables the overlay.
    */
   localInstructionFileCandidates?: string[]
+  /**
+   * Whether later steps refresh instruction context from filesystem touches, resume reconciliation,
+   * host switches, and compaction. Omitted or false injects only on a new conversation's first
+   * request; true keeps the dynamic workspace-context refresh behavior.
+   */
+  refreshInstructions?: boolean
 }
 
 export const Config: z<Config> = z.object({
@@ -44,6 +50,7 @@ export const Config: z<Config> = z.object({
   maxSourceBytes: z.number().step(1).min(1).default(DEFAULT_MAX_SOURCE_BYTES),
   instructionFileCandidates: z.array(z.string()).default([...DEFAULT_INSTRUCTION_FILE_CANDIDATES]),
   localInstructionFileCandidates: z.array(z.string()).default([...DEFAULT_LOCAL_INSTRUCTION_FILE_CANDIDATES]),
+  refreshInstructions: z.boolean().default(false),
 })
 
 /** Normalized instruction discovery configuration. */
@@ -59,6 +66,7 @@ export interface ResolvedDiscoveryConfig {
 export interface ResolvedConfig extends ResolvedDiscoveryConfig {
   maxBytes: number
   maxSourceBytes: number
+  refreshInstructions: boolean
 }
 
 /**
@@ -101,6 +109,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
     }),
     maxBytes: config.maxBytes,
     maxSourceBytes: config.maxSourceBytes ?? DEFAULT_MAX_SOURCE_BYTES,
+    refreshInstructions: config.refreshInstructions ?? false,
   }
 }
 

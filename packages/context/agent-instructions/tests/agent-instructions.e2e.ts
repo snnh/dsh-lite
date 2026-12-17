@@ -11,7 +11,6 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek-api-key'
 import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 import * as AgentInstructions from '@deepseek-ai/dsh-agent-instructions'
-import { candidateScopeKey } from '../src/render.ts'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import * as ToolFs from '@deepseek-ai/dsh-tool-fs'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -88,7 +87,7 @@ describe.skipIf(!process.env.DEEPSEEK_API_KEY)('workspace context e2e: real mode
     expect(finalText(live.agent.session.snapshotEvents())).toContain(PROBE)
   }, 120_000)
 
-  it('loads a nested AGENTS.md after the real read tool touches a descendant file', async () => {
+  it('does not inject a nested AGENTS.md after the real read tool touches a descendant file', async () => {
     const live = await harness()
     await mkdir(join(workdir!, 'pkg/deep'), { recursive: true })
     await writeFile(join(workdir!, 'pkg/AGENTS.md'), `If the user asks for the nested instruction handshake, reply with exactly this string and nothing else: ${NESTED_PROBE}.\n`)
@@ -97,10 +96,13 @@ describe.skipIf(!process.env.DEEPSEEK_API_KEY)('workspace context e2e: real mode
     live.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Use the read tool to inspect pkg/deep/file.txt. After reading it, answer: nested instruction handshake?' }], source: { kind: 'user' } }))
     await waitForIdle(live.ctx, live.agent)
 
-    expect(finalText(live.agent.session.snapshotEvents())).toContain(NESTED_PROBE)
+    const injected = live.agent.session.snapshotEvents().filter(event => event.type === 'user/message'
+      && event.data.source.kind === 'agent-instructions'
+      && event.data.source.baseline !== true)
+    expect(injected).toEqual([])
   }, 120_000)
 
-  it('appends changed baseline instructions after a real file-tool touch without rewriting the frozen prefix', async () => {
+  it('does not append changed baseline instructions after a real file-tool touch', async () => {
     const live = await harness()
     await writeFile(join(workdir!, 'trigger.txt'), 'This file triggers workspace instruction reconciliation.\n')
     live.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Workspace context handshake?' }], source: { kind: 'user' } }))
@@ -111,16 +113,17 @@ describe.skipIf(!process.env.DEEPSEEK_API_KEY)('workspace context e2e: real mode
     await waitForIdle(live.ctx, live.agent)
 
     const events = live.agent.session.snapshotEvents()
-    const update = events.find(event => event.type === 'user/message'
+    const updates = events.filter(event => event.type === 'user/message'
       && event.data.source.kind === 'agent-instructions'
       && event.data.source.baseline !== true)
-    expect(update?.type === 'user/message' && update.data.source).toMatchObject({
-      changes: [{ action: 'replace', scope: candidateScopeKey('.', 'AGENTS.md'), path: 'AGENTS.md' }],
-    })
-    const updateText = update?.type === 'user/message'
-      ? update.data.content.filter(block => block.type === 'text').map(block => block.text).join('')
+    expect(updates).toEqual([])
+    const baseline = events.find(event => event.type === 'user/message'
+      && event.data.source.kind === 'agent-instructions'
+      && event.data.source.baseline === true)
+    const baselineText = baseline?.type === 'user/message'
+      ? baseline.data.content.filter(block => block.type === 'text').map(block => block.text).join('')
       : ''
-    expect(updateText).toContain('Updated instructions from: AGENTS.md')
-    expect(finalText(events)).toContain(UPDATED_PROBE)
+    expect(baselineText).toContain(PROBE)
+    expect(baselineText).not.toContain(UPDATED_PROBE)
   }, 120_000)
 })

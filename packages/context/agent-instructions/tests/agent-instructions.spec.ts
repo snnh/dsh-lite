@@ -10,7 +10,7 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import type { Config as AgentInstructionsConfig } from '@deepseek-ai/dsh-agent-instructions'
 import * as AgentInstructions from '@deepseek-ai/dsh-agent-instructions'
-import LlmRuntime, { createUserMessage, type ToolCallId, type Message, type MessageSource, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createSystemMessage, createUserMessage, type ToolCallId, type Message, type MessageSource, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import { type SessionId, SessionSeq, type SessionEvent, type SurfaceIntent, type UserMessage } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
@@ -290,20 +290,37 @@ class BlockingReadFileSystem extends RecordingFileSystem {
   }
 }
 
-async function mountAgentInstructionsPlugin(ctx: Context, config: AgentInstructionsConfig): Promise<Awaited<ReturnType<Context['plugin']>>> {
+async function mountAgentInstructionsPlugin(
+  ctx: Context,
+  config: AgentInstructionsConfig,
+  legacyRefresh = true,
+): Promise<Awaited<ReturnType<Context['plugin']>>> {
   if (ctx.get('workingDirectory') === undefined) provideWorkingDirectoryFixture(ctx)
   if (ctx.get('sessionData') === undefined) await ctx.plugin(PersistedSessionDataService)
   if (ctx.get('sessionProjections') === undefined) if (ctx.get('sessionProjections') === undefined) await ctx.plugin(SessionProjectionRegistry)
   if (ctx.get('agents') === undefined) await ctx.plugin(AgentRegistry)
-  return ctx.plugin(AgentInstructions, config)
+  // Existing request-injection suites exercise the opt-in dynamic refresh mode;
+  // first-turn-only behavior has dedicated coverage below.
+  return ctx.plugin(
+    AgentInstructions,
+    legacyRefresh ? Object.assign({}, config, { refreshInstructions: true }) : config,
+  )
 }
 
-async function mountAgentInstructions(ctx: Context, config: AgentInstructionsConfig): Promise<Awaited<ReturnType<Context['plugin']>>> {
+async function mountAgentInstructions(
+  ctx: Context,
+  config: AgentInstructionsConfig,
+  legacyRefresh = true,
+): Promise<Awaited<ReturnType<Context['plugin']>>> {
   await ctx.plugin(LocalFileSystem, { cwd: '/' })
-  return mountAgentInstructionsPlugin(ctx, config)
+  return mountAgentInstructionsPlugin(ctx, config, legacyRefresh)
 }
 
-async function mountFileToolsAndAgentInstructions(ctx: Context, config: AgentInstructionsConfig): Promise<Awaited<ReturnType<Context['plugin']>>> {
+async function mountFileToolsAndAgentInstructions(
+  ctx: Context,
+  config: AgentInstructionsConfig,
+  legacyRefresh = true,
+): Promise<Awaited<ReturnType<Context['plugin']>>> {
   await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
@@ -311,7 +328,7 @@ async function mountFileToolsAndAgentInstructions(ctx: Context, config: AgentIns
   await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(LocalFileSystem, { cwd: '/' })
   await ctx.plugin(ToolFs)
-  return mountAgentInstructionsPlugin(ctx, config)
+  return mountAgentInstructionsPlugin(ctx, config, legacyRefresh)
 }
 
 async function stubAgent(cwd?: string, seed: readonly SessionEvent[] = []): Promise<TestAgent> {
@@ -4263,6 +4280,123 @@ describe('workspace context request injection', () => {
       vi.unstubAllEnvs()
       vi.doUnmock('node:fs/promises')
       vi.resetModules()
+      await rm(root, { recursive: true, force: true })
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('first-turn workspace context injection', () => {
+  it('injects once on the first request and ignores later file touches and edits', async () => {
+    const root = await tempRepo()
+    const home = await tempRepo()
+    const ctx = new Context()
+    try {
+      await mkdir(join(root, '.git'), { recursive: true })
+      await write(join(root, 'AGENTS.md'), 'baseline root rule')
+      await write(join(root, 'pkg/AGENTS.md'), 'nested package rule')
+      await write(join(root, 'pkg/deep/file.txt'), 'hello')
+      provideWorkingDirectoryFixture(ctx)
+      pinHarnessHome(home)
+      await mountFileToolsAndAgentInstructions(ctx, { maxBytes: 65536 }, false)
+      const agent = await stubAgent(root)
+      await composeBaselinePrefix(ctx, agent)
+
+      expect(baselineEvents(agent)).toHaveLength(1)
+      expect(derivedText(agent)).toContain('baseline root rule')
+      expect(derivedText(agent)).not.toContain('nested package rule')
+
+      const result = await executeToolFixture(ctx, {
+        signal: testToolSignal,
+        callId: brandString<ToolCallId>('first-turn-read'),
+        name: 'read',
+        arguments: { file_path: join('pkg', 'deep', 'file.txt') },
+        agent,
+      })
+      expect(result.isError).toBe(false)
+      await syncAgentInstructions(ctx, agent)
+      expect(agent.inbox.nextStep.filter(message => message.source.kind === 'agent-instructions')).toEqual([])
+
+      await write(join(root, 'AGENTS.md'), 'updated root rule')
+      await syncAgentInstructions(ctx, agent)
+      expect(agent.inbox.nextStep.filter(message => message.source.kind === 'agent-instructions')).toEqual([])
+      expect(baselineEvents(agent)).toHaveLength(1)
+      expect(agent.session.snapshotEvents().filter(event => event.type === 'user/message'
+        && event.data.source.kind === 'agent-instructions')).toHaveLength(1)
+    } finally {
+      vi.unstubAllEnvs()
+      await ctx.fiber.dispose()
+      await rm(root, { recursive: true, force: true })
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('does not restore the baseline after compaction replaces it', async () => {
+    const root = await tempRepo()
+    const home = await tempRepo()
+    const ctx = new Context()
+    try {
+      await mkdir(join(root, '.git'), { recursive: true })
+      await write(join(root, 'AGENTS.md'), 'repo rule')
+      provideWorkingDirectoryFixture(ctx)
+      await ctx.plugin(LocalFileSystem, { cwd: '/' })
+      pinHarnessHome(home)
+      await mountAgentInstructionsPlugin(ctx, { maxBytes: 65536 }, false)
+      const agent = await stubAgent(root)
+      await composeBaselinePrefix(ctx, agent)
+      const baseline = baselineEvents(agent)[0]
+      expect(baseline).toBeDefined()
+
+      agent.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'compacted summary' }],
+        source: checkpointSource('first-turn-compaction'),
+      }), {
+        surfaceOp: { op: 'replace', startSeq: baseline!.seq, endSeq: baseline!.seq },
+        sourceEventSeqs: [baseline!.seq],
+      })
+      await syncAgentInstructions(ctx, agent)
+
+      expect(agent.inbox.nextStep.filter(message => message.source.kind === 'agent-instructions')).toEqual([])
+      expect(baselineEvents(agent)).toHaveLength(1)
+    } finally {
+      vi.unstubAllEnvs()
+      await ctx.fiber.dispose()
+      await rm(root, { recursive: true, force: true })
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('injects again after the visible conversation is cleared', async () => {
+    const root = await tempRepo()
+    const home = await tempRepo()
+    const ctx = new Context()
+    try {
+      await mkdir(join(root, '.git'), { recursive: true })
+      await write(join(root, 'AGENTS.md'), 'repo rule')
+      provideWorkingDirectoryFixture(ctx)
+      await ctx.plugin(LocalFileSystem, { cwd: '/' })
+      pinHarnessHome(home)
+      await mountAgentInstructionsPlugin(ctx, { maxBytes: 65536 }, false)
+      const agent = await stubAgent(root)
+      await composeBaselinePrefix(ctx, agent)
+      const nodes = [...agent.session.surface.nodes]
+      expect(nodes.length).toBeGreaterThan(0)
+
+      agent.session.append('system/message', {
+        turn: 1,
+        step: 1,
+        message: createSystemMessage(''),
+      }, {
+        surfaceOp: { op: 'replace', startSeq: nodes[0]!, endSeq: nodes.at(-1)! },
+        sourceEventSeqs: nodes,
+      })
+      await composeBaselinePrefix(ctx, agent)
+
+      expect(baselineEvents(agent)).toHaveLength(2)
+      expect(derivedText(agent)).toContain('repo rule')
+    } finally {
+      vi.unstubAllEnvs()
+      await ctx.fiber.dispose()
       await rm(root, { recursive: true, force: true })
       await rm(home, { recursive: true, force: true })
     }

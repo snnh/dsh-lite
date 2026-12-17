@@ -159,6 +159,7 @@ async function setup(
     ctx.effect(() => unregister)
   }
   await ctx.plugin(AgentInstructions, {
+    refreshInstructions: true,
     maxBytes: options?.maxBytes ?? 65536,
     ...options?.maxSourceBytes === undefined ? {} : { maxSourceBytes: options.maxSourceBytes },
   })
@@ -1049,7 +1050,7 @@ describe('workspace instructions of the selected checkout', () => {
         }
       })
       resumedCtx.effect(() => registry.register({ handle: registry.handle('build'), displayName: 'Build host' }, inProcess))
-      await resumedCtx.plugin(AgentInstructions, { maxBytes: 65536 })
+      await resumedCtx.plugin(AgentInstructions, { maxBytes: 65536, refreshInstructions: true })
       try {
         const resumed = text(await step(resumedCtx, agent))
         expect(resumedRpcs).toHaveLength(1)
