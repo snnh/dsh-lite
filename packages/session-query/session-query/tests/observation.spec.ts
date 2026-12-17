@@ -23,6 +23,7 @@ import type {
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { createLiveSession, prepareStoredSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import type { RuntimePolicy } from '@deepseek-ai/dsh-runtime-governor'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionObservationReader } from '../src/observation.ts'
 
@@ -1042,6 +1043,225 @@ describe('SessionObservationReader Session data', () => {
     }))
     using observed = await new SessionObservationReader(ctx).read(meta.id, { projectionMode: 'none' })
     expect(observed.source).toBe('live')
+    await ctx.fiber.dispose()
+  })
+})
+
+const BALANCED_RUNTIME_POLICY: RuntimePolicy = {
+  mode: 'balanced',
+  cacheMultiplier: 1,
+  jobConcurrency: 2,
+  jobOutputBytes: 128 * 1024,
+  jobTotalOutputBytes: 4 * 1024 * 1024,
+  jobRetentionMs: 30 * 60_000,
+  sessionCacheIdleMs: 10 * 60_000,
+  gcIntervalMs: 3 * 60_000,
+  concurrencyPenalty: 0,
+}
+
+function runtimePolicy(overrides: Partial<RuntimePolicy> = {}): RuntimePolicy {
+  return { ...BALANCED_RUNTIME_POLICY, ...overrides }
+}
+
+/** Mount stub persistence for `ids` and return a reader with the given base cache capacity. */
+async function governedReader(cacheCapacity: number, ids: readonly string[]) {
+  const ctx = await readerContext()
+  const store = new Map<SessionIdType, StoredEntry>()
+  for (const id of ids) {
+    const meta = header(id)
+    store.set(meta.id, { header: meta, events: [messageEvent(0, id)], revision: `rev:${id}` })
+  }
+  const counters = { stat: 0, open: 0, read: 0 }
+  ctx.provide('sessionPersistence', stubPersistence(store, counters))
+  return { ctx, counters, reader: new SessionObservationReader(ctx, cacheCapacity) }
+}
+
+describe('SessionObservationReader runtime governance', () => {
+  it('scales capacity from the configured base and clamps setCapacity to at least one', async () => {
+    const a = brandString<SessionId>('policy-a')
+    const b = brandString<SessionId>('policy-b')
+    const c = brandString<SessionId>('policy-c')
+    const { ctx, counters, reader } = await governedReader(2, ['policy-a', 'policy-b', 'policy-c'])
+    const readOnce = async (id: SessionIdType): Promise<void> => {
+      using observed = await reader.read(id, { projectionMode: 'none' })
+      void observed
+    }
+
+    await readOnce(a)
+    await readOnce(b)
+    expect(reader.stats()).toMatchObject({ entries: 2, pinned: 0 })
+
+    // Balanced mode keeps the configured capacity.
+    expect(reader.applyPolicy(runtimePolicy())).toBe(0)
+    await readOnce(c)
+    expect(reader.stats().entries).toBe(2)
+    expect(counters.read).toBe(3)
+
+    expect(reader.applyPolicy(runtimePolicy({ cacheMultiplier: 0.6 }))).toBe(1)
+    expect(reader.stats().entries).toBe(1)
+    await readOnce(a)
+    expect(counters.read).toBe(4)
+    expect(reader.stats().entries).toBe(1)
+
+    expect(reader.applyPolicy(runtimePolicy({ cacheMultiplier: 1.7 }))).toBe(0)
+    await readOnce(b)
+    await readOnce(c)
+    expect(reader.stats().entries).toBe(3)
+    expect(counters.read).toBe(6)
+
+    expect(reader.setCapacity(0)).toBe(2)
+    expect(reader.stats().entries).toBe(1)
+    await readOnce(c)
+    expect(counters.read).toBe(6)
+    await ctx.fiber.dispose()
+  })
+
+  it('counts capacity and idle evictions together in sweep', async () => {
+    let clock = 100
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const a = brandString<SessionId>('sweep-a')
+      const b = brandString<SessionId>('sweep-b')
+      const { ctx, reader } = await governedReader(2, ['sweep-a', 'sweep-b'])
+      const readOnce = async (id: SessionIdType): Promise<void> => {
+        using observed = await reader.read(id, { projectionMode: 'none' })
+        void observed
+      }
+
+      await readOnce(a)
+      await readOnce(b)
+      clock = 1_000
+      // Capacity scaling evicts the older entry, and the remaining entry is already idle.
+      expect(reader.sweep(1_000, runtimePolicy({ cacheMultiplier: 0.6, sessionCacheIdleMs: 500 }))).toBe(2)
+      expect(reader.stats()).toMatchObject({ entries: 0, pinned: 0 })
+      await ctx.fiber.dispose()
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('sweeps idle unpinned entries and refreshes last access on cache hits', async () => {
+    let clock = 1_000
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const a = brandString<SessionId>('idle-a')
+      const b = brandString<SessionId>('idle-b')
+      const { ctx, counters, reader } = await governedReader(2, ['idle-a', 'idle-b'])
+      const readOnce = async (id: SessionIdType): Promise<void> => {
+        using observed = await reader.read(id, { projectionMode: 'none' })
+        void observed
+      }
+
+      await readOnce(a)
+      clock = 2_000
+      await readOnce(b)
+      expect(reader.sweep(2_000, runtimePolicy({ sessionCacheIdleMs: 500 }))).toBe(1)
+      expect(reader.stats()).toMatchObject({ entries: 1, pinned: 0 })
+
+      clock = 2_600
+      await readOnce(b)
+      expect(counters.read).toBe(2)
+      expect(reader.sweep(3_000, runtimePolicy({ sessionCacheIdleMs: 500 }))).toBe(0)
+      expect(reader.stats().entries).toBe(1)
+      expect(reader.sweep(3_100, runtimePolicy({ sessionCacheIdleMs: 500 }))).toBe(1)
+      expect(reader.stats().entries).toBe(0)
+      await readOnce(b)
+      expect(counters.read).toBe(3)
+
+      reader.clear()
+      clock = 4_000
+      await readOnce(a)
+      expect(reader.sweep(100_000, runtimePolicy({ sessionCacheIdleMs: 0 }))).toBe(0)
+      expect(reader.stats().entries).toBe(1)
+      await ctx.fiber.dispose()
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('keeps pinned observation leases across clear and reports evicted entries', async () => {
+    const a = brandString<SessionId>('pin-a')
+    const b = brandString<SessionId>('pin-b')
+    const c = brandString<SessionId>('pin-c')
+    const { ctx, counters, reader } = await governedReader(2, ['pin-a', 'pin-b', 'pin-c'])
+    const pinned = await reader.read(a, { projectionMode: 'none' })
+    {
+      using unpinned = await reader.read(b, { projectionMode: 'none' })
+      void unpinned
+    }
+    expect(reader.stats()).toMatchObject({ entries: 2, pinned: 1 })
+
+    expect(reader.clear()).toBe(1)
+    expect(reader.stats()).toMatchObject({ entries: 1, pinned: 1 })
+    const retained = pinned.retain()
+    expect(retained.events).toBe(pinned.events)
+    retained[Symbol.dispose]()
+
+    {
+      using unpinned = await reader.read(c, { projectionMode: 'none' })
+      void unpinned
+    }
+    expect(reader.clear()).toBe(1)
+    expect(reader.stats()).toMatchObject({ entries: 1, pinned: 1 })
+    {
+      using hit = await reader.read(a, { projectionMode: 'none' })
+      expect(hit.events).toBe(pinned.events)
+    }
+    expect(counters.read).toBe(3)
+    {
+      using reread = await reader.read(c, { projectionMode: 'none' })
+      void reread
+    }
+    expect(counters.read).toBe(4)
+
+    pinned[Symbol.dispose]()
+    expect(reader.clear()).toBe(2)
+    expect(reader.stats()).toMatchObject({ entries: 0, pinned: 0 })
+    await ctx.fiber.dispose()
+  })
+
+  it('reports resource statistics and delegates policy, sweep, and clear', async () => {
+    const a = brandString<SessionId>('res-a')
+    const b = brandString<SessionId>('res-b')
+    const c = brandString<SessionId>('res-c')
+    const { ctx, reader } = await governedReader(2, ['res-a', 'res-b', 'res-c'])
+    const pinned = await reader.read(a, { projectionMode: 'none' })
+    {
+      using unpinned = await reader.read(b, { projectionMode: 'none' })
+      void unpinned
+    }
+
+    const resource = reader.resource()
+    expect(resource.id).toBe('sessionQuery.observations')
+    expect(resource.kind).toBe('cache')
+    const stats = resource.stats()
+    expect(stats).toMatchObject({ id: 'sessionQuery.observations', kind: 'cache', entries: 2, pinned: 1 })
+    expect(stats.bytes).toBeGreaterThan(0)
+
+    resource.applyPolicy(runtimePolicy())
+    expect(resource.stats().entries).toBe(2)
+    resource.applyPolicy(runtimePolicy({ cacheMultiplier: 0.1 }))
+    expect(resource.stats()).toMatchObject({ entries: 1, pinned: 1 })
+    resource.applyPolicy(runtimePolicy())
+
+    {
+      using unpinned = await reader.read(c, { projectionMode: 'none' })
+      void unpinned
+    }
+    expect(resource.stats()).toMatchObject({ entries: 2, pinned: 1 })
+    expect(resource.sweep(Date.now() + 1_000, runtimePolicy({ sessionCacheIdleMs: 1 }))).toBe(1)
+    expect(resource.stats()).toMatchObject({ entries: 1, pinned: 1 })
+    {
+      using unpinned = await reader.read(b, { projectionMode: 'none' })
+      void unpinned
+    }
+    expect(resource.stats()).toMatchObject({ entries: 2, pinned: 1 })
+    expect(resource.clear()).toBe(1)
+    expect(resource.stats()).toMatchObject({ entries: 1, pinned: 1 })
+
+    pinned[Symbol.dispose]()
+    expect(resource.clear()).toBe(1)
+    expect(resource.stats()).toMatchObject({ entries: 0, pinned: 0 })
     await ctx.fiber.dispose()
   })
 })

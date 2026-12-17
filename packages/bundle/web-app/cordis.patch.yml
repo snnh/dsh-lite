@@ -421,6 +421,11 @@
     - id: ui-chat
       name: '@deepseek-ai/dsh-client-ui-chat'
 
+    # Right Sidebar performance panel: runtime modes, memory budget,
+    # active jobs, and Host diagnostics.
+    - id: ui-runtime-governor
+      name: '@deepseek-ai/dsh-client-ui-runtime-governor'
+
     # Official occupants for the sidebar brand slots and the home whale frame layer.
     - id: ui-brand-official
       name: '@deepseek-ai/dsh-client-ui-brand-official'

@@ -37,6 +37,7 @@ The packages play the host roles; each package README owns its contract and conf
 | [`directory-picker-auto/`](directory-picker-auto/README.md) | Adaptive directory picker: mounts the matching backend at boot, advertises it to every page, and its browser half selects the matching surface Factory | mounts a backend; publishes the boot advertisement |
 | [`open-in-app/`](open-in-app/README.md) | Application probe, icon, and launch routes opening the workspace directory in an installed application | consumes `ctx.webServer` |
 | [`plugin-inventory/`](plugin-inventory/README.md) | Read-only projection of current Loader entries | Remote `pluginInventory/list` |
+| [`runtime-governor/`](runtime-governor/README.md) | Live runtime modes, memory budget, RSS watchdog, and performance diagnostics | `ctx.runtimeGovernor` |
 | [`product-telemetry-otel/`](product-telemetry-otel/README.md) | Explicit product usage events over OTLP/HTTP | `ctx.productTelemetry` |
 
 -----

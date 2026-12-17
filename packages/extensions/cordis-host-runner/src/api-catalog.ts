@@ -4158,6 +4158,73 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'runtimeGovernor',
+    summary: 'Host runtime governor.',
+    description: 'Host runtime governor. Applies a live runtime mode to registered rebuildable resources, samples process memory, enforces an optional two-stage memory budget, triggers guarded full GC, and exposes diagnostics for the Client performance panel.',
+    methods: [
+      {
+        signature: 'readonly config: Config',
+        description: 'Resolved configuration owned by this service; editable fields are volatile references.',
+        parameters: [],
+      },
+      {
+        signature: 'registerResource(resource: RuntimeResource): () => void',
+        description: 'Register a rebuildable resource owned by another plugin.',
+        parameters: [{ name: 'resource', description: 'resource to manage until its disposer runs.' }],
+        returns: 'disposer removing the resource from governance.',
+        throws: ['when another live resource already uses the same id.'],
+      },
+      {
+        signature: 'mode(): RuntimeMode',
+        description: 'Read the selected runtime mode.',
+        parameters: [],
+        returns: 'the selected runtime mode.',
+      },
+      {
+        signature: 'policy(): RuntimePolicy',
+        description: 'Resolve the effective policy, including live overrides and memory-pressure penalty.',
+        parameters: [],
+        returns: 'current effective runtime policy.',
+      },
+      {
+        signature: 'jobConcurrencyLimit(configured: number): number',
+        description: 'Cap one background-job owner\'s concurrency by the effective mode override, the owner\'s configured limit, and the current memory-pressure penalty.',
+        parameters: [{ name: 'configured', description: 'configured per-owner concurrency limit.' }],
+        returns: 'effective positive concurrency limit.',
+      },
+      {
+        signature: 'jobOutputBytesLimit(configured: number): number',
+        description: 'Cap one background job\'s live output ring by the mode profile and the owner\'s configured ring size.',
+        parameters: [{ name: 'configured', description: 'configured live ring cap in bytes.' }],
+        returns: 'effective live ring cap in bytes.',
+      },
+      {
+        signature: 'jobTotalOutputBytesLimit(): number',
+        description: 'Read the mode\'s total background-job output budget.',
+        parameters: [],
+        returns: 'total live and settled output bytes allowed across all jobs.',
+      },
+      {
+        signature: 'scaleCacheCapacity(configured: number): number',
+        description: 'Scale an entry-count cache capacity by the current mode multiplier.',
+        parameters: [{ name: 'configured', description: 'base capacity from plugin configuration.' }],
+        returns: 'effective capacity, at least one entry.',
+      },
+      {
+        signature: 'scaleCacheBytes(configured: number): number',
+        description: 'Scale a byte-bounded buffer by the current mode multiplier.',
+        parameters: [{ name: 'configured', description: 'base byte cap from plugin configuration.' }],
+        returns: 'effective byte cap, at least one byte.',
+      },
+      {
+        signature: 'snapshot(): RuntimeSnapshot',
+        description: 'Read a fresh Host diagnostics snapshot.',
+        parameters: [],
+        returns: 'memory, policy, resources, active jobs, model concurrency, and turn timing.',
+      },
+    ],
+  },
+  {
     key: 'sandbox',
     summary: 'Abstract process-sandbox service.',
     description: 'Abstract process-sandbox service. confine must return enforcing argv or fail closed at wrap or runner-execution time; silent unconfined passthrough is forbidden. Functional probes arbitrate multi-runner chains and may be skipped for a sole candidate, whose own refusal remains the fail-closed end.',
@@ -11834,6 +11901,62 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'RunnerFailureRule',
     declaration: 'export interface RunnerFailureRule {\n    allowedExitCodes?: readonly number[];\n    fatalSignatures: readonly string[];\n    informationalLines?: readonly string[];\n}',
+  },
+  {
+    name: 'RuntimeBudgetSnapshot',
+    declaration: 'export interface RuntimeBudgetSnapshot {\n    readonly enabled: boolean;\n    readonly limitBytes?: number;\n    readonly stage: RuntimeBudgetStage;\n    readonly concurrencyPenalty: number;\n    readonly overSince?: number;\n}',
+  },
+  {
+    name: 'RuntimeBudgetStage',
+    declaration: 'export type RuntimeBudgetStage = \'normal\' | \'trimmed\' | \'reduced\';',
+  },
+  {
+    name: 'RuntimeGcSnapshot',
+    declaration: 'export interface RuntimeGcSnapshot {\n    readonly available: boolean;\n    readonly lastAt?: number;\n    readonly reason?: string;\n}',
+  },
+  {
+    name: 'RuntimeJobSnapshot',
+    declaration: 'export interface RuntimeJobSnapshot {\n    readonly id: string;\n    readonly owner?: string;\n    readonly kind: string;\n    readonly label: string;\n    readonly status: \'running\' | \'stopping\' | \'completed\' | \'killed\' | \'failed\';\n    readonly startedAt: number;\n    readonly progress?: string;\n}',
+  },
+  {
+    name: 'RuntimeMemorySnapshot',
+    declaration: 'export interface RuntimeMemorySnapshot {\n    readonly rssBytes: number;\n    readonly heapTotalBytes: number;\n    readonly heapUsedBytes: number;\n    readonly externalBytes: number;\n    readonly arrayBufferBytes: number;\n    readonly heapLimitBytes: number;\n    readonly constrainedMemoryBytes?: number;\n}',
+  },
+  {
+    name: 'RuntimeMode',
+    declaration: 'export type RuntimeMode = \'performance\' | \'balanced\' | \'memory\';',
+  },
+  {
+    name: 'RuntimePolicy',
+    declaration: 'export interface RuntimePolicy {\n    readonly mode: RuntimeMode;\n    readonly cacheMultiplier: number;\n    readonly jobConcurrency: number;\n    readonly jobOutputBytes: number;\n    readonly jobTotalOutputBytes: number;\n    readonly jobRetentionMs: number;\n    readonly sessionCacheIdleMs: number;\n    readonly gcIntervalMs: number;\n    readonly concurrencyPenalty: number;\n}',
+  },
+  {
+    name: 'RuntimeProviderSnapshot',
+    declaration: 'export interface RuntimeProviderSnapshot {\n    readonly provider: string;\n    readonly active: number;\n}',
+  },
+  {
+    name: 'RuntimeResource',
+    declaration: 'export interface RuntimeResource {\n    readonly id: string;\n    readonly kind: RuntimeResourceKind;\n    stats(): RuntimeResourceStats;\n    applyPolicy(policy: RuntimePolicy): void;\n    sweep(now: number, policy: RuntimePolicy): number;\n    clear(): number;\n}',
+  },
+  {
+    name: 'RuntimeResourceKind',
+    declaration: 'export type RuntimeResourceKind = \'cache\' | \'buffer\';',
+  },
+  {
+    name: 'RuntimeResourceStats',
+    declaration: 'export interface RuntimeResourceStats {\n    readonly id: string;\n    readonly kind: RuntimeResourceKind;\n    readonly entries: number;\n    readonly pinned: number;\n    readonly bytes: number;\n}',
+  },
+  {
+    name: 'RuntimeSnapshot',
+    declaration: 'export interface RuntimeSnapshot {\n    readonly collectedAt: number;\n    readonly mode: RuntimeMode;\n    readonly policy: RuntimePolicy;\n    readonly memory: RuntimeMemorySnapshot;\n    readonly budget: RuntimeBudgetSnapshot;\n    readonly watchdog: RuntimeWatchdogSnapshot;\n    readonly gc: RuntimeGcSnapshot;\n    readonly resources: readonly RuntimeResourceStats[];\n    readonly jobs: {\n        readonly active: readonly RuntimeJobSnapshot[];\n        readonly activeCount: number;\n    };\n    readonly llm: {\n        readonly active: number;\n        readonly byProvider: readonly RuntimeProviderSnapshot[];\n    };\n    readonly turns: RuntimeTurnSnapshot;\n    readonly cacheIdleMs: number;\n}',
+  },
+  {
+    name: 'RuntimeTurnSnapshot',
+    declaration: 'export interface RuntimeTurnSnapshot {\n    readonly samples: number;\n    readonly p50Ms?: number;\n    readonly p95Ms?: number;\n}',
+  },
+  {
+    name: 'RuntimeWatchdogSnapshot',
+    declaration: 'export interface RuntimeWatchdogSnapshot {\n    readonly thresholdBytes: number;\n    readonly triggered: boolean;\n    readonly lastWarningAt?: number;\n}',
   },
   {
     name: 'SampleRequest',

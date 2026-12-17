@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Gobernador de ejecución",
+    "description": "Supervisa el rendimiento del Host, la memoria, los trabajos activos y los modos de ejecución desde la barra lateral derecha."
+  }
+}

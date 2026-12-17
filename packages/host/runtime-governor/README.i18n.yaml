@@ -1,0 +1,52 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/host/runtime-governor/README.md
+/:
+  en: 84c5c17527ccbf23
+  zh: a9a649d8aad7af3b
+/deepseek-ai-dsh-runtime-governor:
+  en: 670d504b3661f616
+  zh: 7eb424a83d76c9c6
+/deepseek-ai-dsh-runtime-governor/summary:
+  en: 4ce61cb9d436e4eb
+  zh: cad9e59b16bc9a63
+/deepseek-ai-dsh-runtime-governor/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: fd1e53611f8bd947
+/deepseek-ai-dsh-runtime-governor/use-this-package:
+  en: 87feea0955154924
+  zh: aa2e2dedec0e67e6
+/deepseek-ai-dsh-runtime-governor/use-this-package/configuration:
+  en: 6cac7f4eb77f5a0a
+  zh: 8a17537d3b63fe1e
+/deepseek-ai-dsh-runtime-governor/use-this-package/memory-budget-and-rss-watchdog:
+  en: ea85881c130eb852
+  zh: 69ae12c5ca5e4923
+/deepseek-ai-dsh-runtime-governor/use-this-package/managed-resources:
+  en: 1da795dad634e361
+  zh: 809618f8b737287a
+/deepseek-ai-dsh-runtime-governor/use-this-package/performance-diagnostics:
+  en: 8ce1142b084b8503
+  zh: 6c114c7f5c80a36f
+/deepseek-ai-dsh-runtime-governor/understand-the-implementation:
+  en: 3a13b7c667415d05
+  zh: a13bb40b29cac361
+/deepseek-ai-dsh-runtime-governor/understand-the-implementation/source-map:
+  en: 4c35bc2ba18be1b6
+  zh: 7321dc7c21b34610
+/deepseek-ai-dsh-runtime-governor/further-exploration:
+  en: b7af627026805d12
+  zh: a88ce57392aa6a0d
+/deepseek-ai-dsh-runtime-governor/model-experience:
+  en: 4c02e9149e9352ef
+  zh: 82494c2400386f80
+/deepseek-ai-dsh-runtime-governor/model-experience/kv-cache-effect:
+  en: bfbeb14804531e6a
+  zh: d06bf947a9b9946d
+/deepseek-ai-dsh-runtime-governor/known-limitations-and-deferred-work:
+  en: a3f4c2fac4574a36
+  zh: a8cbcb76908fc414
+/deepseek-ai-dsh-runtime-governor/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: 8141b369cfb2bc26

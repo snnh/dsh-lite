@@ -28,6 +28,7 @@ import SessionQueryEngine, {
 } from '@deepseek-ai/dsh-session-query'
 import type { SessionTitleProviderId } from '@deepseek-ai/dsh-session-title/types'
 import { SessionTitleService } from '@deepseek-ai/dsh-session-title'
+import type { RuntimePolicy, RuntimeResource } from '@deepseek-ai/dsh-runtime-governor'
 import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { TestSessionQueryEngine } from './test-service.ts'
 
@@ -1339,5 +1340,85 @@ describe('session-query exact reads', () => {
     release()
     await disposing
     await persistence.dispose()
+  })
+
+  it('keeps the configured observation cache capacity when no runtime governor is mounted', async () => {
+    const a = header('cache-no-governor-a')
+    const b = header('cache-no-governor-b')
+    TestPersistence.reset([
+      { meta: a, events: eventLog('a') },
+      { meta: b, events: eventLog('b') },
+    ])
+    const ctx = await liveContext({ preparedSessionCacheSize: 1 })
+    await ctx.plugin(TestPersistence)
+    expect(ctx.get('runtimeGovernor')).toBeUndefined()
+    const readOnce = async (id: SessionIdType): Promise<void> => {
+      using observed = await ctx.sessionQuery.observeSession(id, { projectionMode: 'none' })
+      void observed
+    }
+
+    await readOnce(a.id)
+    await readOnce(b.id)
+    await readOnce(a.id)
+
+    expect(TestPersistence.readCalls).toEqual([a.id, b.id, a.id])
+    await ctx.fiber.dispose()
+  })
+
+  it('registers its observation cache with a mounted runtime governor and unregisters on disposal', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    const unregister = vi.fn()
+    let registered: RuntimeResource | undefined
+    const registerResource = vi.fn((resource: RuntimeResource) => {
+      registered = resource
+      return unregister
+    })
+    ctx.provide('runtimeGovernor', { registerResource } as never)
+
+    const fiber = await ctx.plugin(TestSessionQueryEngine, { preparedSessionCacheSize: 2 })
+
+    await vi.waitFor(() => { expect(registerResource).toHaveBeenCalledOnce() })
+    expect(registered).toMatchObject({ id: 'sessionQuery.observations', kind: 'cache' })
+    const policy: RuntimePolicy = {
+      mode: 'balanced',
+      cacheMultiplier: 1,
+      jobConcurrency: 2,
+      jobOutputBytes: 128 * 1024,
+      jobTotalOutputBytes: 4 * 1024 * 1024,
+      jobRetentionMs: 30 * 60_000,
+      sessionCacheIdleMs: 10 * 60_000,
+      gcIntervalMs: 3 * 60_000,
+      concurrencyPenalty: 0,
+    }
+    expect(registered?.sweep(Date.now(), policy)).toBe(0)
+    expect(registered?.clear()).toBe(0)
+    expect(registered?.stats()).toEqual({
+      id: 'sessionQuery.observations', kind: 'cache', entries: 0, pinned: 0, bytes: 0,
+    })
+    await fiber.dispose()
+    expect(unregister).toHaveBeenCalledOnce()
+    await ctx.fiber.dispose()
+  })
+
+  it('registers with a runtime governor mounted after the query service starts', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    const fiber = await ctx.plugin(TestSessionQueryEngine)
+    expect(ctx.get('runtimeGovernor')).toBeUndefined()
+
+    const unregister = vi.fn()
+    const registerResource = vi.fn(() => unregister)
+    const governor = ctx.provide('runtimeGovernor', { registerResource } as never)
+
+    await vi.waitFor(() => { expect(registerResource).toHaveBeenCalledOnce() })
+    await fiber.dispose()
+    expect(unregister).toHaveBeenCalledOnce()
+    governor()
+    await ctx.fiber.dispose()
   })
 })

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Runtime governor",
+    "description": "Switch runtime modes, enforce a memory budget, and inspect performance diagnostics."
+  }
+}

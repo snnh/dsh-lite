@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Runtime governor",
+    "description": "Monitor Host performance, memory, active jobs, and runtime modes from the right sidebar."
+  }
+}

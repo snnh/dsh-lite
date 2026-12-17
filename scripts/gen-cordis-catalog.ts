@@ -56,6 +56,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   connection: 'web-server.md',
   remoteConnection: 'web-server.md',
   deviceHub: 'web-server.md',
+  runtimeGovernor: 'runtime-governor.md',
   'connection.authentication': 'web-server.md',
   pluginManager: 'boot.md',
   actionCards: 'boot.md',
@@ -355,6 +356,11 @@ export const EVENT_WALK_EXEMPTIONS: Record<string, string> = {
  * appear on more than one page.
  */
 export const LINK_MAP: Readonly<Record<string, string>> = {
+  RuntimeMode: 'runtime-governor.md',
+  RuntimePolicy: 'runtime-governor.md',
+  RuntimeSnapshot: 'runtime-governor.md',
+  RuntimeResource: 'runtime-governor.md',
+  RuntimeResourceStats: 'runtime-governor.md',
   DeviceAttributeKey: '../../packages/host/device-hub/README.md#add-device-attributes',
   DeviceAttributeMap: '../../packages/host/device-hub/README.md#add-device-attributes',
   DeviceAttributeOptions: '../../packages/host/device-hub/README.md#add-device-attributes',

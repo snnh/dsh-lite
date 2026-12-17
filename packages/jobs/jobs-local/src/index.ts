@@ -18,6 +18,7 @@ import { ScopedLayers, scopeOf } from '@deepseek-ai/dsh-scope'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { deadline, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import { JobError, JobRegistry, type JobId } from '@deepseek-ai/dsh-jobs'
+import type {} from '@deepseek-ai/dsh-runtime-governor'
 import type {
   JobAppendOptions, JobEvent, JobEvents, JobHandle, JobKind, JobOutcome, JobOutputRead, JobOutputSource,
   JobRead, JobRegisteredData, JobSettleCause, JobSettledData, JobSpec, JobStatus, JobToolCall, JobView,
@@ -46,14 +47,19 @@ const DEFAULT_PUMP_POLL_MS = 150
 /** Configuration for the process-local job registry. */
 export interface Config {
   /**
-   * Maximum `running` plus `stopping` jobs per exact owner or in the shared unowned bucket;
-   * omission defaults to 10.
+   * Base maximum `running` plus `stopping` jobs per exact owner or in the shared unowned bucket;
+   * omission defaults to 10. The runtime governor may lower it while loaded.
    */
   maxConcurrentJobsPerOwner?: number
-  /** Live ring retention per job in UTF-8 bytes; omission defaults to 262144. */
+  /**
+   * Base live ring retention per job in UTF-8 bytes; omission defaults to 262144.
+   * The runtime governor caps it by the active mode's job output budget while loaded.
+   */
   retainBytes?: number
   /**
-   * Ring retention kept after a job settles, in UTF-8 bytes; omission defaults to 16384.
+   * Base ring retention kept after a job settles, in UTF-8 bytes; omission defaults to 16384.
+   * The runtime governor caps it by the active mode's job output budget and scales
+   * it by the mode cache multiplier while loaded.
    * Settlement keeps every byte the model cursor has not consumed on top of
    * this cap; the first terminal model read then trims to it.
    */
@@ -132,6 +138,12 @@ function isTerminal(status: JobStatus): boolean {
   return status === 'completed' || status === 'killed' || status === 'failed'
 }
 
+/** Ordering timestamp for a settled record: its settlement time, or start time when absent. */
+function settledOrder(job: TrackedJob): number {
+  /* v8 ignore next -- settlement records finishedAt before a terminal status is observable; startedAt is the typed fallback. */
+  return job.finishedAt ?? job.startedAt
+}
+
 /**
  * The in-memory `jobs` registry. See the Service Definition contract in
  * `@deepseek-ai/dsh-jobs` for the ownership, isolation, and lifecycle
@@ -201,6 +213,42 @@ export class LocalJobRegistry extends JobRegistry {
     this.selfCtx = ctx
     this.hub = new JobEventHub(this.layers, (message) => { ctx.logger.warn(message) })
     ctx.effect(() => () => this.disposeAll(), 'jobs teardown')
+    this.ctx.inject(['runtimeGovernor'], (scope) => {
+      scope.effect(() => scope.runtimeGovernor.registerResource({
+        id: 'jobs',
+        kind: 'buffer',
+        stats: () => {
+          let pinned = 0
+          let bytes = 0
+          for (const job of this.store.values()) {
+            if (!isTerminal(job.status)) pinned += 1
+            bytes += this.retainedBytes(job)
+          }
+          return { id: 'jobs', kind: 'buffer', entries: this.store.size, pinned, bytes }
+        },
+        applyPolicy: (policy) => {
+          const liveCap = Math.max(1, Math.min(this.retainBytes, policy.jobOutputBytes))
+          const settledCap = Math.max(1, Math.min(liveCap, Math.floor(this.settledRetainBytes * policy.cacheMultiplier)))
+          for (const job of this.store.values()) {
+            if (isTerminal(job.status)) job.ring.trim(Math.max(settledCap, job.ring.total - job.modelCursor))
+            else job.ring.trim(liveCap)
+          }
+          this.enforceTotalOutputBudget(policy.jobTotalOutputBytes)
+        },
+        sweep: (now, policy) => {
+          const cutoff = now - policy.jobRetentionMs
+          const expired = [...this.store.values()].filter(job => isTerminal(job.status)
+            && job.finishedAt !== undefined && job.finishedAt <= cutoff)
+          this.drop(expired)
+          return expired.length + this.enforceTotalOutputBudget(policy.jobTotalOutputBytes)
+        },
+        clear: () => {
+          const settled = [...this.store.values()].filter(job => isTerminal(job.status))
+          this.drop(settled)
+          return settled.length
+        },
+      }), 'jobs.runtimeGovernorResource')
+    })
   }
 
   /**
@@ -230,10 +278,11 @@ export class LocalJobRegistry extends JobRegistry {
     }
     if (owner !== undefined) this.ensureOwnerCleanup(owner)
 
+    const limit = this.effectiveMaxConcurrentJobsPerOwner()
     const active = this.activeJobCount(owner)
-    if (active >= this.maxConcurrentJobsPerOwner) {
+    if (active >= limit) {
       throw new JobError(
-        `background job limit reached for this owner (limit: ${this.maxConcurrentJobsPerOwner}); use job_kill to stop an unneeded job, wait for it to finish, then retry`,
+        `background job limit reached for this owner (limit: ${limit}); use job_kill to stop an unneeded job, wait for it to finish, then retry`,
         'JOB_LIMIT_REACHED',
       )
     }
@@ -293,6 +342,7 @@ export class LocalJobRegistry extends JobRegistry {
     // pump drains its sources once synchronously, and that drain may append
     // and announce output: a job's first event is always `registered`.
     this.emit({ type: 'registered', job: this.view(job) }, owner)
+    this.enforceTotalOutputBudget()
 
     // The producer's settlement or a registry-forced one ends the pump; the
     // pump's final drain then lands before this registry trims the ring.
@@ -409,6 +459,70 @@ export class LocalJobRegistry extends JobRegistry {
     return count
   }
 
+  /** Effective per-owner concurrency limit under the optional runtime governor. */
+  private effectiveMaxConcurrentJobsPerOwner(): number {
+    const governor = this.selfCtx.get('runtimeGovernor')
+    return governor === undefined
+      ? this.maxConcurrentJobsPerOwner
+      : governor.jobConcurrencyLimit(this.maxConcurrentJobsPerOwner)
+  }
+
+  /** Effective live ring retention under the optional runtime governor. */
+  private effectiveRetainBytes(): number {
+    const governor = this.selfCtx.get('runtimeGovernor')
+    return governor === undefined ? this.retainBytes : governor.jobOutputBytesLimit(this.retainBytes)
+  }
+
+  /** Effective post-settlement ring retention under the optional runtime governor. */
+  private effectiveSettledRetainBytes(): number {
+    const governor = this.selfCtx.get('runtimeGovernor')
+    if (governor === undefined) return this.settledRetainBytes
+    return Math.min(
+      governor.jobOutputBytesLimit(this.retainBytes),
+      governor.scaleCacheBytes(this.settledRetainBytes),
+    )
+  }
+
+  /** Effective total output budget across all job rings under the optional runtime governor. */
+  private effectiveTotalOutputBytes(): number {
+    const governor = this.selfCtx.get('runtimeGovernor')
+    return governor === undefined ? Number.POSITIVE_INFINITY : governor.jobTotalOutputBytesLimit()
+  }
+
+  /** Retained output bytes currently held by one job's ring. */
+  private retainedBytes(job: TrackedJob): number {
+    return job.ring.total - job.ring.earliest
+  }
+
+  /** Total output bytes currently retained across every job record. */
+  private totalRetainedBytes(): number {
+    let total = 0
+    for (const job of this.store.values()) total += this.retainedBytes(job)
+    return total
+  }
+
+  /**
+   * Evict settled records oldest-first until total retained output fits `limit`.
+   * Running and stopping records always stay; their tail output is bounded per job.
+   * @param limit - total output budget in bytes; defaults to the governor's current limit.
+   * @returns number of records evicted.
+   */
+  private enforceTotalOutputBudget(limit: number = this.effectiveTotalOutputBytes()): number {
+    let total = this.totalRetainedBytes()
+    if (total <= limit) return 0
+    const candidates = [...this.store.values()]
+      .filter(job => isTerminal(job.status))
+      .sort((left, right) => settledOrder(left) - settledOrder(right))
+    let evicted = 0
+    for (const job of candidates) {
+      if (total <= limit) break
+      total -= this.retainedBytes(job)
+      this.drop([job])
+      evicted += 1
+    }
+    return evicted
+  }
+
   /** Look up a job and enforce caller access. */
   private expect(id: JobId, caller?: SessionId): TrackedJob {
     const job = this.store.get(id)
@@ -488,7 +602,7 @@ export class LocalJobRegistry extends JobRegistry {
     job.modelCursor = job.ring.total
     const result = isTerminal(job.status) && !job.resultDelivered ? job.result : undefined
     if (result !== undefined) job.resultDelivered = true
-    if (isTerminal(job.status)) job.ring.trim(this.settledRetainBytes)
+    if (isTerminal(job.status)) job.ring.trim(this.effectiveSettledRetainBytes())
     return {
       chunks: read.chunks,
       lossy: read.lossy,
@@ -562,8 +676,9 @@ export class LocalJobRegistry extends JobRegistry {
       if (writer === 'producer') this.selfCtx.logger.warn(`jobs: append to settled job ${job.id} dropped`)
       return
     }
-    if (!ring.append(text, options, this.retainBytes)) return
+    if (!ring.append(text, options, this.effectiveRetainBytes())) return
     if (job !== undefined) this.emitOutput(job)
+    this.enforceTotalOutputBudget()
   }
 
   /**
@@ -642,7 +757,7 @@ export class LocalJobRegistry extends JobRegistry {
     // reads the terminal projection, but never below the bytes the model
     // cursor has not consumed. A job that finishes before its first model
     // read keeps everything the live cap retained until that read.
-    job.ring.trim(Math.max(this.settledRetainBytes, job.ring.total - job.modelCursor))
+    job.ring.trim(Math.max(this.effectiveSettledRetainBytes(), job.ring.total - job.modelCursor))
     const waitResolvers = [...job.waitResolvers]
     job.waitResolvers.clear()
     for (const resolveWait of waitResolvers) resolveWait()
@@ -651,6 +766,7 @@ export class LocalJobRegistry extends JobRegistry {
     // The ring's stream ends with settlement; the signal follows the committed
     // settlement so an observer that wakes on it reads the terminal state.
     this.emitOutput(job)
+    this.enforceTotalOutputBudget()
   }
 
   /**

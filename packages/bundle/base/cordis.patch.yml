@@ -213,6 +213,11 @@
         writeEveryEvents: 200
         writeIntervalMs: 5000
 
+    # Live performance/balanced/memory modes, memory budget, RSS watchdog, and
+    # diagnostics for the Web performance panel.
+    - id: runtime-governor
+      name: '@deepseek-ai/dsh-runtime-governor'
+
     - id: otel
       name: '@deepseek-ai/dsh-otel'
 

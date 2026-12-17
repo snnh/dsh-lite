@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Gobernador de ejecución",
+    "description": "Cambia los modos de ejecución, aplica un límite de memoria y consulta diagnósticos de rendimiento."
+  }
+}

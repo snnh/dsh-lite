@@ -11,7 +11,15 @@ import type {
   SessionPersistenceSnapshot,
 } from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
+import type { RuntimePolicy, RuntimeResource } from '@deepseek-ai/dsh-runtime-governor'
 import { SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE, SessionQueryError } from './config.ts'
+
+/** Resource id registered with the optional Host runtime governor. */
+const OBSERVATION_RESOURCE_ID = 'sessionQuery.observations'
+/** Rough retained bytes attributed to one cached cold observation before its events. */
+const ESTIMATED_OBSERVATION_ENTRY_BYTES = 512
+/** Rough retained bytes attributed to each cached event; diagnostics never serialize the log. */
+const ESTIMATED_OBSERVATION_EVENT_BYTES = 256
 
 /** One exact immutable Session cut retained for the caller's read lifetime. */
 export interface SessionObservation extends Disposable {
@@ -76,6 +84,8 @@ interface PreparedEntry {
   readonly events: readonly SessionEvent[]
   /** Active observation leases; a pinned entry (`refs > 0`) is never evicted. */
   refs: number
+  /** Timestamp of insertion or latest cache hit, used by idle eviction. */
+  lastAccess: number
 }
 
 /**
@@ -90,6 +100,8 @@ interface PreparedEntry {
  */
 export class SessionObservationReader {
   private readonly cache = new Map<SessionId, PreparedEntry>()
+  private readonly baseCapacity: number
+  private capacity: number
 
   /**
    * @param ctx - context carrying Session and optional persistence/projection services.
@@ -97,8 +109,11 @@ export class SessionObservationReader {
    */
   constructor(
     private readonly ctx: Context,
-    private readonly cacheCapacity: number = SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
-  ) {}
+    cacheCapacity: number = SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
+  ) {
+    this.baseCapacity = cacheCapacity
+    this.capacity = cacheCapacity
+  }
 
   /**
    * Observe one live-preferred Session and retain a cold preparation until disposal.
@@ -151,6 +166,7 @@ export class SessionObservationReader {
           // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
           events: data.snapshotEvents(),
           refs: 0,
+          lastAccess: 0,
         }
         this.store(sessionId, entry)
       }
@@ -168,6 +184,85 @@ export class SessionObservationReader {
         )
       }
       return this.preparedLease(sessionId, entry, projections)
+    }
+  }
+
+  /**
+   * Set the effective unpinned-entry capacity and evict over-cap unpinned entries.
+   * @param capacity - requested capacity; clamped to at least one entry.
+   * @returns number of entries evicted to fit the new capacity.
+   */
+  setCapacity(capacity: number): number {
+    this.capacity = Math.max(1, Math.floor(capacity))
+    return this.evictPastCapacity()
+  }
+
+  /**
+   * Report cache entries, pinned entries, and a rough retained-memory estimate.
+   * The byte count uses fixed per-entry and per-event allowances rather than
+   * serializing event logs, so it is only a coarse diagnostics signal.
+   * @returns current entry count, pinned-lease count, and estimated bytes.
+   */
+  stats(): { entries: number; pinned: number; bytes: number } {
+    let pinned = 0
+    let bytes = 0
+    for (const entry of this.cache.values()) {
+      if (entry.refs > 0) pinned += 1
+      bytes += ESTIMATED_OBSERVATION_ENTRY_BYTES + entry.events.length * ESTIMATED_OBSERVATION_EVENT_BYTES
+    }
+    return { entries: this.cache.size, pinned, bytes }
+  }
+
+  /**
+   * Scale the configured cache capacity by the runtime policy and evict over-cap entries.
+   * @param policy - effective runtime governor policy.
+   * @returns number of entries evicted to fit the scaled capacity.
+   */
+  applyPolicy(policy: Pick<RuntimePolicy, 'cacheMultiplier'>): number {
+    return this.setCapacity(Math.max(1, Math.floor(this.baseCapacity * policy.cacheMultiplier)))
+  }
+
+  /**
+   * Apply the runtime policy and evict unpinned entries idle for longer than the policy timeout.
+   * @param now - current epoch time in milliseconds.
+   * @param policy - effective runtime governor policy.
+   * @returns total number of entries evicted by capacity scaling and idle eviction.
+   */
+  sweep(now: number, policy: Pick<RuntimePolicy, 'cacheMultiplier' | 'sessionCacheIdleMs'>): number {
+    let evicted = this.applyPolicy(policy)
+    if (policy.sessionCacheIdleMs <= 0) return evicted
+    const cutoff = now - policy.sessionCacheIdleMs
+    for (const [id, entry] of this.cache) {
+      if (entry.refs === 0 && entry.lastAccess <= cutoff) {
+        this.cache.delete(id)
+        evicted += 1
+      }
+    }
+    return evicted
+  }
+
+  /**
+   * Evict every unpinned prepared observation; active leases remain pinned.
+   * @returns number of entries evicted.
+   */
+  clear(): number {
+    return this.evictUnpinned()
+  }
+
+  /**
+   * Build the runtime resource handle for the optional Host runtime governor.
+   * @returns resource descriptor exposing this cache's statistics and eviction controls.
+   */
+  resource(): RuntimeResource {
+    const id = OBSERVATION_RESOURCE_ID
+    const kind = 'cache' as const
+    return {
+      id,
+      kind,
+      stats: () => ({ id, kind, ...this.stats() }),
+      applyPolicy: (policy) => { this.applyPolicy(policy) },
+      sweep: (now, policy) => this.sweep(now, policy),
+      clear: () => this.clear(),
     }
   }
 
@@ -227,6 +322,7 @@ export class SessionObservationReader {
     }
     this.cache.delete(sessionId)
     this.cache.set(sessionId, cached)
+    cached.lastAccess = Date.now()
     return cached
   }
 
@@ -236,6 +332,7 @@ export class SessionObservationReader {
     // keep the old entry alive through their own references.
     this.cache.delete(sessionId)
     this.cache.set(sessionId, entry)
+    entry.lastAccess = Date.now()
     this.evictPastCapacity(entry)
   }
 
@@ -244,14 +341,33 @@ export class SessionObservationReader {
    * Runs on store and whenever a lease release unpins an entry, so leases
    * that pinned every candidate cannot leave the cache over budget for good.
    * @param keep - the entry being stored, about to be leased; never evicted.
+   * @returns number of entries evicted.
    */
-  private evictPastCapacity(keep?: PreparedEntry): void {
-    if (this.cache.size <= this.cacheCapacity) return
+  private evictPastCapacity(keep?: PreparedEntry): number {
+    if (this.cache.size <= this.capacity) return 0
+    let evicted = 0
     for (const [id, candidate] of this.cache) {
       if (candidate === keep || candidate.refs > 0) continue
       this.cache.delete(id)
-      if (this.cache.size <= this.cacheCapacity) return
+      evicted += 1
+      if (this.cache.size <= this.capacity) return evicted
     }
+    return evicted
+  }
+
+  /**
+   * Evict every unpinned entry regardless of capacity; pinned leases survive.
+   * @returns number of entries evicted.
+   */
+  private evictUnpinned(): number {
+    let evicted = 0
+    for (const [id, entry] of this.cache) {
+      if (entry.refs === 0) {
+        this.cache.delete(id)
+        evicted += 1
+      }
+    }
+    return evicted
   }
 
   /** Build one disposable lease over a cached entry, pinning it until every lease releases. */

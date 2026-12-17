@@ -2843,14 +2843,19 @@ export type SessionCommandsLocale = 'zh' | 'en'
 /** Configuration for the process-local job registry. */
 export interface Config {
   /**
-   * Maximum `running` plus `stopping` jobs per exact owner or in the shared unowned bucket;
-   * omission defaults to 10.
+   * Base maximum `running` plus `stopping` jobs per exact owner or in the shared unowned bucket;
+   * omission defaults to 10. The runtime governor may lower it while loaded.
    */
   maxConcurrentJobsPerOwner?: number
-  /** Live ring retention per job in UTF-8 bytes; omission defaults to 262144. */
+  /**
+   * Base live ring retention per job in UTF-8 bytes; omission defaults to 262144.
+   * The runtime governor caps it by the active mode's job output budget while loaded.
+   */
   retainBytes?: number
   /**
-   * Ring retention kept after a job settles, in UTF-8 bytes; omission defaults to 16384.
+   * Base ring retention kept after a job settles, in UTF-8 bytes; omission defaults to 16384.
+   * The runtime governor caps it by the active mode's job output budget and scales
+   * it by the mode cache multiplier while loaded.
    * Settlement keeps every byte the model cursor has not consumed on top of
    * this cap; the first terminal model read then trims to it.
    */
@@ -4173,6 +4178,36 @@ export interface Config {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-repeat-tool-reminder -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-runtime-governor -->
+<a id="deepseek-aidsh-runtime-governor"></a>
+
+## `@deepseek-ai/dsh-runtime-governor`
+
+- `refs`: `Volatile` (`@deepseek-ai/cordis`)
+- `source`: [`packages/host/runtime-governor/src/config.ts`](../packages/host/runtime-governor/src/config.ts)
+
+```ts config-catalog
+/** Resolved configuration whose editable fields are live volatile references. */
+export interface Config {
+  /** Live product mode: performance, balanced, or memory. */
+  readonly mode: Volatile<RuntimeMode>
+  /** Whether the two-stage memory budget is enforced. */
+  readonly memoryBudgetEnabled: Volatile<boolean>
+  /** RSS memory-budget limit in MiB. */
+  readonly memoryBudgetMb: Volatile<number>
+  /** RSS watchdog threshold in MiB; zero disables the watchdog. */
+  readonly rssWatchdogMb: Volatile<number>
+  /** Optional background-job concurrency override, 1 to 8; omission uses the mode value. */
+  readonly jobConcurrency: Volatile<number | undefined>
+  /** Session-cache idle-eviction minutes, 0 to 1440; performance disables it and memory caps it at three. */
+  readonly sessionCacheIdleMinutes: Volatile<number>
+}
+
+/** Available runtime resource modes. */
+export type RuntimeMode = 'performance' | 'balanced' | 'memory'
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-runtime-governor -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-sandbox-local -->
 <a id="deepseek-aidsh-sandbox-local"></a>
@@ -6705,6 +6740,7 @@ export interface Config {
 | `@deepseek-ai/dsh-client-ui-reference` | — | [`packages/client/ui-reference/src/index.ts`](../packages/client/ui-reference/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-renderer` | — | [`packages/client/ui-renderer/src/index.ts`](../packages/client/ui-renderer/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-responsive` | — | [`packages/client/ui-responsive/src/index.ts`](../packages/client/ui-responsive/src/index.ts) |
+| `@deepseek-ai/dsh-client-ui-runtime-governor` | — | [`packages/client/ui-runtime-governor/src/index.ts`](../packages/client/ui-runtime-governor/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-schedule` | — | [`packages/client/ui-schedule/src/index.ts`](../packages/client/ui-schedule/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-secret-mask` | — | [`packages/client/ui-secret-mask/src/index.ts`](../packages/client/ui-secret-mask/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-session` | — | [`packages/client/ui-session/src/index.ts`](../packages/client/ui-session/src/index.ts) |

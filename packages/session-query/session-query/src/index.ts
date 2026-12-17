@@ -17,6 +17,7 @@ import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { foldSessionTitle } from '@deepseek-ai/dsh-session-title'
 import type { SessionTitleSnapshot } from '@deepseek-ai/dsh-session-title'
+import type {} from '@deepseek-ai/dsh-runtime-governor'
 import type {
   SessionEventResultFilter,
   SessionEventSearchPage,
@@ -139,6 +140,12 @@ export abstract class SessionQueryEngine extends Service {
   /** Register the Session-list metadata projection for this service's lifetime. */
   protected async [Service.init](): Promise<void> {
     this._listMetadata = await this.ctx.sessionProjections.register(sessionListMetadataDefinition)
+    this.ctx.inject(['runtimeGovernor'], (scope) => {
+      scope.effect(
+        () => scope.runtimeGovernor.registerResource(this._observations.resource()),
+        'sessionQuery.runtimeGovernorResource',
+      )
+    })
   }
 
   /**
