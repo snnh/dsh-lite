@@ -15,6 +15,7 @@ import LlmRuntime, {
   createToolResultMessage,
   createUserMessage,
   LlmAdapter,
+  ReasoningEffortId,
   type ToolCallId,
   type ContentBlock,
   type GenerateOptions,
@@ -82,6 +83,21 @@ class RecordingAdapter extends LlmAdapter {
     super()
   }
 
+  override resolveModel(provider: string, model: string) {
+    return Promise.resolve({
+      provider,
+      id: model,
+      name: model,
+      reasoning: {
+        efforts: [
+          { id: ReasoningEffortId('low'), name: 'Low' },
+          { id: ReasoningEffortId('high'), name: 'High' },
+        ],
+        defaultEffort: ReasoningEffortId('low'),
+      },
+    })
+  }
+
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.requests.push(options)
     const response = this.script.shift()
@@ -136,6 +152,7 @@ function reasoningDecisionChunks(text: string): StreamChunk[] {
 async function harness(
   script: ReviewScript[],
   permissionConfig: NonNullable<Parameters<typeof PermissionPresetService.Config>[0]> = { presets: PRESETS, defaultPreset: 'workspace-write' },
+  reviewConfig: AutoReview.Config = {},
 ): Promise<{ ctx: Context; adapter: RecordingAdapter; auto: PluginFiber }> {
   const ctx = new Context()
   provideWorkingDirectoryFixture(ctx)
@@ -161,7 +178,7 @@ async function harness(
     yield (await ctx.plugin(ApprovalService, { policy: 'ask' })).dispose
     yield (await ctx.plugin(PermissionPresetService, permissionConfig)).dispose
     yield ctx.llm.registerAdapter(['review'], adapter)
-    auto = await ctx.plugin(AutoReview)
+    auto = await ctx.plugin(AutoReview, reviewConfig)
     yield auto.dispose
   })
   if (auto === undefined) throw new Error('Auto fixture did not activate')
@@ -291,6 +308,33 @@ async function until(predicate: () => boolean): Promise<void> {
   }
   if (!predicate()) throw new Error('condition did not become true')
 }
+
+describe('configured reviewer route', () => {
+  it('uses the configured provider, model, and reasoning effort for reviews', async () => {
+    const { ctx, adapter } = await harness([
+      decisionChunks('{"risk":"low","decision":"allow"}'),
+    ], undefined, { provider: 'review', model: 'reviewer-model', reasoningEffort: 'low' })
+    const probe = registerProbe(ctx)
+    const { session, agent } = await autoSession(ctx, 'configured-review')
+    appendHeader(session, [{ name: 'probe', description: 'probe', parameters: { type: 'object' } }])
+    session.append('turn/start', { turn: 1 })
+    const callId = brandString<ToolCallId>('configured-review-call')
+    appendAssistant(session, [{ type: 'tool-call', id: callId, name: 'probe', arguments: '{}' }])
+    appendNativeCall(session, callId, 'probe', '{}')
+    const result = await executeToolFixture(ctx, {
+      signal: new AbortController().signal, callId, name: 'probe', arguments: {}, agent,
+    })
+    expect(result.isError).toBe(false)
+    expect(probe.runs()).toBe(1)
+    expect(adapter.requests).toHaveLength(1)
+    expect(adapter.requests[0]).toMatchObject({
+      provider: 'review',
+      model: 'reviewer-model',
+      reasoningEffort: 'low',
+      purpose: 'auto-review',
+    })
+  })
+})
 
 describe('native review request', () => {
   it('uses the latest route and exactly the filtered logged input', async () => {

@@ -1583,6 +1583,27 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-experimental-api-speech-to-text -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-experimental-auto-review -->
+<a id="deepseek-aidsh-experimental-auto-review"></a>
+
+## `@deepseek-ai/dsh-experimental-auto-review`
+
+- `inject`: `approval` · `llm` · `permissionPresets` · `sessions` · `tools` · `workingDirectory`
+- `source`: [`packages/experimental/auto-review/src/index.ts`](../packages/experimental/auto-review/src/index.ts)
+
+```ts config-catalog
+/** Optional independent reviewer route; omission keeps the current Session route. */
+export interface Config {
+  /** LLM provider route for reviewer requests; set together with model. */
+  provider?: string
+  /** Reviewer model id; set together with provider. */
+  model?: string
+  /** Optional reasoning effort requested for the reviewer route. */
+  reasoningEffort?: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-experimental-auto-review -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-experimental-browser-use-chrome-devtools-mcp -->
 <a id="deepseek-aidsh-experimental-browser-use-chrome-devtools-mcp"></a>
 
@@ -5490,7 +5511,7 @@ export interface Config {
 
 ```ts config-catalog
 /** Loader input with live references for settings that can change without a restart. */
-export interface PluginConfig extends Pick<Config, 'maxTasks' | 'maxTrees' | 'maxConcurrent' | 'timeoutMs' | 'maxResponseBytes' | 'reportMaxTokens' | 'reportReasoningEffort'> {
+export interface PluginConfig extends Pick<Config, 'maxTasks' | 'maxTrees' | 'maxConcurrent' | 'timeoutMs' | 'maxResponseBytes' | 'reportMaxTokens' | 'reportProvider' | 'reportModel' | 'reportReasoningEffort'> {
   /** Generate new interval reports. */
   reportsEnabled: Volatile<Config['reportsEnabled']>
   /** Minimum elapsed time between reports, in milliseconds. */
@@ -5557,6 +5578,10 @@ export interface Config {
   levelPrompts: string[]
   /** Maximum model tokens in one report response. */
   reportMaxTokens: number
+  /** Optional report model provider route; set together with reportModel. */
+  reportProvider?: string
+  /** Optional report model id; set together with reportProvider. */
+  reportModel?: string
   /** Optional reasoning effort supported by the selected report model. */
   reportReasoningEffort?: string
 }
@@ -6786,7 +6811,6 @@ export interface Config {
 | `@deepseek-ai/dsh-deepseek-auth` | — | [`packages/account/deepseek-auth/src/index.ts`](../packages/account/deepseek-auth/src/index.ts) |
 | `@deepseek-ai/dsh-deepseek-llm-api-extensions` | — | [`packages/llm/deepseek-llm-api-extensions/src/index.ts`](../packages/llm/deepseek-llm-api-extensions/src/index.ts) |
 | `@deepseek-ai/dsh-deliverable-file-references` | `systemPrompt` | [`packages/deliverables/deliverable-file-references/src/index.ts`](../packages/deliverables/deliverable-file-references/src/index.ts) |
-| `@deepseek-ai/dsh-experimental-auto-review` | `approval` · `llm` · `permissionPresets` · `sessions` · `tools` · `workingDirectory` | [`packages/experimental/auto-review/src/index.ts`](../packages/experimental/auto-review/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-client-ui-claude-code-mods` | — | [`packages/experimental/client-ui-claude-code-mods/src/index.ts`](../packages/experimental/client-ui-claude-code-mods/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-client-ui-stats` | — | [`packages/experimental/client-ui-stats/src/index.ts`](../packages/experimental/client-ui-stats/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-client-ui-voice-input` | — | [`packages/experimental/client-ui-voice-input/src/index.ts`](../packages/experimental/client-ui-voice-input/src/index.ts) |

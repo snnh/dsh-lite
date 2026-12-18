@@ -70,6 +70,17 @@ describe('fixed report limits', () => {
     expect(liveConfig(Config({ taskPrompt: '' })).taskPrompt).toBe('')
     expect(() => Config({ taskPrompt: prompt + 'x' })).toThrow()
   })
+  it('accepts an optional paired report model and rejects a half-specified pair', async () => {
+    const validate = Config['~standard'].validate
+    expect(liveConfig(Config({ reportProvider: 'fixture', reportModel: 'reporter' }))).toMatchObject({
+      reportProvider: 'fixture',
+      reportModel: 'reporter',
+    })
+    expect(liveConfig(Config({})).reportProvider).toBeUndefined()
+    expect(await validate({ reportProvider: 'fixture' })).toMatchObject({ issues: [{ path: ['reportProvider'] }] })
+    expect(await validate({ reportModel: 'reporter' })).toMatchObject({ issues: [{ path: ['reportProvider'] }] })
+    expect(await validate({ reportProvider: ' ', reportModel: '' })).toHaveProperty('value')
+  })
   it('rejects sub-minute intervals and unsupported output languages', () => {
     expect(liveConfig(Config({}))).toMatchObject({
       intervalMs: 900000,

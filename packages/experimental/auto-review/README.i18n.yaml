@@ -3,14 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/experimental/auto-review/README.md
 /:
-  en: fdb9237f7c9ddfa6
-  zh: 3bb572e4a945183f
+  en: 23c4573f582bde0a
+  zh: 2db491a70ae7ef24
 /deepseek-ai-dsh-experimental-auto-review:
   en: 566562e610f1b52b
   zh: 88796a19ab0b98b8
 /deepseek-ai-dsh-experimental-auto-review/summary:
-  en: 10e8e61034f7706a
-  zh: 439e21bcff62a12d
+  en: cfce86d0391538ae
+  zh: cab284135a83653b
 /deepseek-ai-dsh-experimental-auto-review/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
@@ -39,8 +39,8 @@
   en: 7ec217b1012cd8fa
   zh: 6188796b4990f2ef
 /deepseek-ai-dsh-experimental-auto-review/model-experience/per-call-reviewer/what-the-model-sees:
-  en: d1670b32b5be6795
-  zh: d6a6456f415b0daa
+  en: 8734871627c486ae
+  zh: 57a45539198a583e
 /deepseek-ai-dsh-experimental-auto-review/model-experience/per-call-reviewer/token-effect:
   en: 9c3e575c061d53fe
   zh: 74db1c5a77b2d2a7

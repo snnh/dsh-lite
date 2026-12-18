@@ -107,6 +107,13 @@ describe('independent summary queries', () => {
       question.text.endsWith(`Previous summary (for comparison only):\n${JSON.stringify(previous)}`),
     ).toBe(true)
   })
+  it('uses a configured report provider and model instead of the captured session route', async () => {
+    const { ctx, input } = await setup()
+    input.settings.reportProvider = 'fixture'
+    input.settings.reportModel = 'reporter'
+    await summarizeReport(ctx.llm, input, new AbortController().signal)
+    expect(input.record.mock.calls[0]?.[0]).toMatchObject({ provider: 'fixture', model: 'reporter' })
+  })
   it('sets the report language without changing the captured main prefix', async () => {
     const { ctx, input } = await setup()
     input.request.system = 'English main prefix'

@@ -629,6 +629,14 @@ describe('background summaries through a real agent loop', () => {
     expect(adapter.checks[0]?.reasoningEffort).toBe('brief')
     expect(adapter.checks[0]?.maxTokens).toBe(512)
   })
+  it('uses the configured report provider and model', async () => {
+    const f = await running({ reportProvider: 'fixture', reportModel: 'reporter' })
+    await vi.advanceTimersByTimeAsync(60000)
+    await f.waitRecords('plugin:timeline/report')
+    expect(f.adapter.checks.at(-1)).toMatchObject({ provider: 'fixture', model: 'reporter' })
+    const request = f.records.find(record => record?.type === 'plugin:timeline/request')
+    expect(requestRecordSchema.parse(request?.data).request).toMatchObject({ provider: 'fixture', model: 'reporter' })
+  })
   it('rejects an explicit unsupported report effort before recording or dispatching a request', async () => {
     const f = await running({ reportReasoningEffort: 'unavailable' })
     await vi.advanceTimersByTimeAsync(60000)

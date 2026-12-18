@@ -45,12 +45,16 @@ export interface Config {
   levelPrompts: string[]
   /** Maximum model tokens in one report response. */
   reportMaxTokens: number
+  /** Optional report model provider route; set together with reportModel. */
+  reportProvider?: string
+  /** Optional report model id; set together with reportProvider. */
+  reportModel?: string
   /** Optional reasoning effort supported by the selected report model. */
   reportReasoningEffort?: string
 }
 
 /** Loader input with live references for settings that can change without a restart. */
-export interface PluginConfig extends Pick<Config, 'maxTasks' | 'maxTrees' | 'maxConcurrent' | 'timeoutMs' | 'maxResponseBytes' | 'reportMaxTokens' | 'reportReasoningEffort'> {
+export interface PluginConfig extends Pick<Config, 'maxTasks' | 'maxTrees' | 'maxConcurrent' | 'timeoutMs' | 'maxResponseBytes' | 'reportMaxTokens' | 'reportProvider' | 'reportModel' | 'reportReasoningEffort'> {
   /** Generate new interval reports. */
   reportsEnabled: Volatile<Config['reportsEnabled']>
   /** Minimum elapsed time between reports, in milliseconds. */
@@ -137,6 +141,10 @@ export const Config: Schema<Partial<Config>, PluginConfig> = Schema.object({
   maxResponseBytes: Schema.number().min(1).max(1048576).step(1).default(65536),
   reportMaxTokens: Schema.number().min(1).max(32768).step(1).default(4096)
     .description('Maximum model tokens in a report response.'),
+  reportProvider: Schema.string().max(256).required(false)
+    .description('Optional LLM provider route for Timeline reports; set together with reportModel.'),
+  reportModel: Schema.string().max(256).required(false)
+    .description('Optional LLM model id for Timeline reports; set together with reportProvider.'),
   reportReasoningEffort: Schema.string().max(64).required(false)
     .description('Optional reasoning effort id supported by the report model.'),
   taskPrompt: Schema.string()
@@ -173,8 +181,14 @@ Object.defineProperty(Config, '~standard', {
       if ('value' in result) {
         const input = result.value as PluginConfig
         const cadence = { intervalMs: input.intervalMs.get(), rollupFactors: input.rollupFactors.get() }
+        const issues: { path: string[]; message: string }[] = []
         if (!validReportPeriods(reportPeriods(cadence)))
-          return { issues: [{ path: ['rollupFactors'], message: 'Timeline report periods must increase and stay within seven days.' }] }
+          issues.push({ path: ['rollupFactors'], message: 'Timeline report periods must increase and stay within seven days.' })
+        const provider = (input.reportProvider ?? '').trim()
+        const model = (input.reportModel ?? '').trim()
+        if ((provider.length > 0) !== (model.length > 0))
+          issues.push({ path: ['reportProvider'], message: 'Timeline report provider and model must be set together.' })
+        if (issues.length > 0) return { issues }
       }
       return result
     },
@@ -241,6 +255,8 @@ export function liveConfig(input: PluginConfig, readLanguage = () => Intl.DateTi
       return input.taskPrompt.get()
     },
     reportMaxTokens: input.reportMaxTokens,
+    ...(input.reportProvider === undefined ? {} : { reportProvider: input.reportProvider }),
+    ...(input.reportModel === undefined ? {} : { reportModel: input.reportModel }),
     ...(input.reportReasoningEffort === undefined ? {} : { reportReasoningEffort: input.reportReasoningEffort }),
     get levelPrompts() {
       return [...input.levelPrompts.get()]

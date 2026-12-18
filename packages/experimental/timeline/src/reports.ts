@@ -249,6 +249,8 @@ export function installReports(ctx: Context, config: Config, storage: TimelineSt
         uiLanguage: config.uiLanguage,
         levelPrompts: config.levelPrompts,
         reportMaxTokens: config.reportMaxTokens,
+        ...(config.reportProvider === undefined ? {} : { reportProvider: config.reportProvider }),
+        ...(config.reportModel === undefined ? {} : { reportModel: config.reportModel }),
         ...(config.reportReasoningEffort === undefined ? {} : { reportReasoningEffort: config.reportReasoningEffort }),
         summaryPrompt: config.summaryPrompt,
         maxResponseBytes: config.maxResponseBytes,

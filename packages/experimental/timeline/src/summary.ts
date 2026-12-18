@@ -18,7 +18,7 @@ interface SummaryInput {
   request: StoredRequest
   children: readonly IntervalReport[]
   previous: Summary | undefined
-  settings: Pick<Config, 'language' | 'uiLanguage' | 'levelPrompts' | 'summaryPrompt' | 'maxResponseBytes' | 'reportMaxTokens' | 'reportReasoningEffort'>
+  settings: Pick<Config, 'language' | 'uiLanguage' | 'levelPrompts' | 'summaryPrompt' | 'maxResponseBytes' | 'reportMaxTokens' | 'reportProvider' | 'reportModel' | 'reportReasoningEffort'>
   record: (request: StoredRequest) => Promise<void>
 }
 
@@ -35,9 +35,12 @@ export async function summarizeReport(
   signal: AbortSignal,
 ): Promise<Summary> {
   const { draft, request: snapshot, children, previous, settings, record } = input
+  const configuredProvider = settings.reportProvider?.trim() ?? ''
+  const configuredModel = settings.reportModel?.trim() ?? ''
+  const useConfiguredRoute = configuredProvider.length > 0 && configuredModel.length > 0
   const route = {
-    provider: snapshot.provider,
-    model: snapshot.model,
+    provider: useConfiguredRoute ? configuredProvider : snapshot.provider,
+    model: useConfiguredRoute ? configuredModel : snapshot.model,
     purpose: 'timeline-report' as const,
     ...(snapshot.sessionId === undefined ? {} : { sessionId: snapshot.sessionId }),
   }
