@@ -8,12 +8,22 @@ import { HarnessError } from '@deepseek-ai/dsh-error'
  * - `MODEL_DOES_NOT_SUPPORT_IMAGES`: the calling route does not declare image input; switch to an image-capable model.
  * - `IMAGE_UNSUPPORTED_FORMAT`: the extension, the file signature, or the deployment's accepted media types
  *   exclude the format; convert the file to an accepted format or read another file.
+ * - `IMAGE_URL_INVALID`: the `url` argument is not a valid HTTP(S) URL without embedded credentials.
+ * - `IMAGE_URL_BLOCKED`: the URL names localhost or resolves to a loopback, private, link-local, or other non-public address.
+ * - `IMAGE_URL_FETCH_FAILED`: DNS, transport, HTTP status, redirect, or redirect-target validation failed.
+ * - `IMAGE_URL_TIMEOUT`: the download exceeded its configured total deadline.
+ * - `IMAGE_URL_TOO_LARGE`: the response exceeded the attachment byte limit before or while downloading.
  *
  * Failures the attachment store classifies keep their `AttachmentError` codes.
  */
 export const IMAGE_INPUT_ERROR_CODES = [
   'MODEL_DOES_NOT_SUPPORT_IMAGES',
   'IMAGE_UNSUPPORTED_FORMAT',
+  'IMAGE_URL_INVALID',
+  'IMAGE_URL_BLOCKED',
+  'IMAGE_URL_FETCH_FAILED',
+  'IMAGE_URL_TIMEOUT',
+  'IMAGE_URL_TOO_LARGE',
 ] as const
 
 /** One `read_image` failure code. */

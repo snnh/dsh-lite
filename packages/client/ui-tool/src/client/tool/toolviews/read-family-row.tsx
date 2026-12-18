@@ -1,10 +1,10 @@
 // Shared assembly for the read-family toolview rows (`read`, `read_image`).
 //
 // Both rows are the same single-file card row: the browse icon in the shared
-// ToolRow chrome, the args-derived summary as an openable host path, no args body
-// (the path link is the only args interaction), and one result-side card as the
-// collapsed-by-default body. Only which card material they carry differs, so the
-// row assembly lives here once instead of being copied per tool.
+// ToolRow chrome, the args-derived summary as an openable host path or safe URL,
+// no args body (the target link is the only args interaction), and one result-side
+// card as the collapsed-by-default body. Only which card material they carry
+// differs, so the row assembly lives here once instead of being copied per tool.
 
 import type { ReactNode } from 'react'
 import { IconBrowseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -25,9 +25,9 @@ export type ReadImageRowProps = ReadFamilyRowProps & PropsRenderSlots<'tool.call
  * The card material one read-family row contributes: exactly the ToolRow card
  * props that row owns. `read` supplies `read` and the line its call named;
  * `read_image` supplies `image` together with the slot dispatcher and loader
- * that draw it.
+ * that draw it, plus a safe external `href` when its call names a URL.
  */
-export type ReadFamilyCard = Pick<ToolRowProps, 'read' | 'image' | 'renderSlot' | 'loadImage' | 'filePathLine'>
+export type ReadFamilyCard = Pick<ToolRowProps, 'read' | 'image' | 'renderSlot' | 'loadImage' | 'filePathLine' | 'href'>
 
 /**
  * Compose a read-family row: the shared chrome and model-derived fields, plus the
@@ -43,13 +43,17 @@ export function readFamilyRow(
   getTriggerProps: ContextMenuBindings['getTriggerProps'],
 ): ReactNode {
   const model = toolRowModel(toolName, block, cwd, home)
-  const path = model.filePath
+  const { href, ...cardProps } = card
+  // A URL row links externally and never opens a local file, even when a
+  // malformed call carries both targets.
+  const path = href === undefined ? model.filePath : undefined
   return (
     <ToolRow
       fileContextMenuProps={getTriggerProps(path === undefined ? undefined : () => ({
         kind: 'file', value: { sessionId, path: resolveFilePath(path),
           ...(card.filePathLine === undefined ? {} : { line: card.filePathLine }) },
       }))}
+      urlContextMenuProps={getTriggerProps(href === undefined ? undefined : { kind: 'url', value: { sessionId, url: href } })}
       useDisclosure={useDisclosure}
       t={t}
       variant={model.variant}
@@ -60,10 +64,11 @@ export function readFamilyRow(
       bodyRaw={null}
       output={model.output}
       errorSummary={model.errorSummary}
-      {...card}
+      {...cardProps}
       state={model.state}
-      filePath={model.filePath}
-      onOpenFile={openFile}
+      filePath={path}
+      href={href}
+      onOpenFile={path === undefined ? undefined : openFile}
       inspect={inspect}
     />
   )

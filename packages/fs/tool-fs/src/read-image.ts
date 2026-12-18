@@ -1,9 +1,9 @@
 /**
- * The model-facing `read_image` tool commits a PNG/JPEG/WebP/GIF file. A path
- * without a file extension is identified from its file signature, while the
- * attachment service's full decode stays authoritative. The files of the call's
- * execution host (`ctx.fs` locally) own path resolution and read access; names only
- * declare media type.
+ * The model-facing `read_image` tool commits a PNG/JPEG/WebP/GIF file or downloads
+ * a public HTTP(S) image URL. A path without a file extension is identified from
+ * its file signature, while the attachment service's full decode stays
+ * authoritative. File reads use the call's execution host (`ctx.fs` locally); URL
+ * reads use the validated public downloader and never touch `ctx.fs`.
  *
  * The route gate is deliberately stricter than the host upload preflight. An
  * image-reading tool is useful only when the exact calling route can inspect
@@ -18,10 +18,13 @@ import { AttachmentError, type AttachmentId } from '@deepseek-ai/dsh-attachment'
 import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { defineTool, ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
-import type { GenericCallView, ToolExecution } from '@deepseek-ai/dsh-tools'
+import type {
+  GenericCallView, InferArgs, ParameterSchemaSpec, ToolDefinition, ToolExecution, ToolRunContext,
+} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-fs'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { ImageInputError } from './image-error.ts'
+import { fetchImageUrl, validateImageUrl } from './image-url.ts'
 import { resolveRegularReadTarget } from './read-target.ts'
 import type { CallFileSelection } from './exec-host.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -88,7 +91,7 @@ const IMAGE_VALUE_SCHEMA = {
 
 /** The structured outcome declared by the `read_image` output schema. */
 export interface ImageReadValue {
-  /** Canonical absolute path in the filesystem provider's execution world. */
+  /** Canonical absolute path in the filesystem provider's execution world, or the final URL for a URL read. */
   path: string
   image: {
     attachmentId: string
@@ -120,7 +123,7 @@ export function imageMediaTypeForPath(filePath: string): ImageMediaType | undefi
  * options) and requires the exact resolved route to declare `image` input explicitly.
  * @param ctx - the plugin context used to resolve the optional `llm` service.
  * @param exec - the tool-execution context supplying the calling agent.
- * @param requestedPath - the raw, not-yet-resolved path rendered in refusal messages.
+ * @param requestedPath - the raw, not-yet-resolved path or URL rendered in refusal messages.
  * @throws ToolContextUnavailableError when no Agent route or `llm` service is available.
  * @throws ImageInputError `MODEL_DOES_NOT_SUPPORT_IMAGES` when the route does not declare image input.
  */
@@ -172,7 +175,7 @@ export function imageRefFromValue(image: ImageReadValue['image']): ImageAttachme
  * Format an image read as the model-facing envelope beside its image block.
  * A downscaled read names the on-disk dimensions and the multiplier that maps
  * coordinates measured on the attached image back onto the original file.
- * @param displayPath - the backend-resolved path rendered in the envelope's `<path>` element.
+ * @param displayPath - the backend-resolved path or final URL rendered in the envelope's `<path>` element.
  * @param image - the image metadata to summarize.
  * @returns the model-facing envelope; the image itself rides the adjacent image block.
  */
@@ -193,6 +196,21 @@ export function formatImageReadOutput(displayPath: string, image: ImageReadValue
 <content>
 ${image.mediaType} image, ${image.width}x${image.height} px, ${image.bytes} bytes${scaled}
 </content>`
+}
+
+/** Project one committed image reference into the schema-declared image metadata. */
+function imageReadValue(ref: ImageAttachmentRef): ImageReadValue['image'] {
+  return {
+    attachmentId: ref.attachmentId,
+    mediaType: ref.mediaType,
+    bytes: ref.bytes,
+    width: ref.width,
+    height: ref.height,
+    ...ref.name === undefined ? {} : { name: ref.name },
+    ...ref.originalDimensions === undefined ? {} : {
+      originalDimensions: { ...ref.originalDimensions },
+    },
+  }
 }
 
 /**
@@ -278,35 +296,200 @@ function saveFailureDetail(error: AttachmentError, attachments: AttachmentStore,
   }
 }
 
-/**
- * Register the `read_image` tool into the given context. The composing plugin
- * owns the attachments gate: `src/index.ts` calls this inside
- * `ctx.inject(['attachments'], …)` so the tool exists only while a durable
- * store is mounted. Execution still re-checks `ctx.get('attachments')` for
- * direct callers and gates on the calling route's declared image input.
- * @param ctx - the registration scope; execution uses the optional
- *   `attachments`/`llm` services.
- * @param selection - the plugin's selection of each call's files.
- */
-export function applyReadImageTool(ctx: Context, selection: CallFileSelection): void {
-  ctx.tools.register(defineTool({
+/** Resolved options for the URL-capable `read_image` tool. */
+export interface ReadImageToolOptions {
+  /** Whether the tool accepts `url` as a source. */
+  allowUrl: boolean
+  /** Total download deadline in milliseconds. */
+  urlTimeoutMs: number
+  /** Maximum redirect hops followed for one URL read. */
+  urlMaxRedirects: number
+  /** `User-Agent` header sent for URL reads. */
+  urlUserAgent: string
+}
+
+interface ReadImageArgs {
+  file_path?: string
+  url?: string
+}
+
+const FILE_ONLY_PARAMETERS = {
+  file_path: { type: 'string', required: true, description: 'Path to the image file, resolved by the filesystem backend.' },
+} as const satisfies ParameterSchemaSpec
+
+const URL_SOURCE_PARAMETERS = {
+  file_path: { type: 'string', description: 'Path to the image file, resolved by the filesystem backend. Provide exactly one of file_path or url.' },
+  url: { type: 'string', description: 'Public http(s) URL of an image to download. Provide exactly one of file_path or url.' },
+} as const satisfies ParameterSchemaSpec
+
+/** Read one image from the call's execution filesystem. */
+async function readImageFromFile(
+  ctx: Context,
+  selection: CallFileSelection,
+  exec: ToolRunContext,
+  requestedPath: string,
+): Promise<ImageReadValue> {
+  // Every pre-read gate runs before any filesystem I/O so a refusal never
+  // leaks partial reads or attachment writes. An extension-less path
+  // declares no format, so only its format and deployment media-type
+  // checks wait for the bytes.
+  const extension = extname(requestedPath).toLowerCase()
+  const declared = imageMediaTypeForPath(requestedPath)
+  if (declared === undefined && extension !== '') {
+    throw new ImageInputError(
+      `cannot read "${requestedPath}": the ${extension} extension does not declare a supported image format; read_image accepts PNG/JPEG/WebP/GIF files, including extension-less files in those formats`,
+      'IMAGE_UNSUPPORTED_FORMAT',
+    )
+  }
+  const attachments = ctx.get('attachments')
+  if (attachments === undefined) {
+    throw new ToolContextUnavailableError(`cannot read "${requestedPath}" as an image: no attachment service is mounted`)
+  }
+  if (declared !== undefined) assertDeploymentAccepts(attachments, declared, requestedPath)
+  await assertImageCapableRoute(ctx, exec, requestedPath)
+
+  const files = await selection.files(exec)
+  const { target, info } = await resolveRegularReadTarget(ctx, files, exec, requestedPath)
+
+  // The tool result is one message carrying one image, so the per-message
+  // aggregate bound applies beside the per-image bound.
+  const byteCap = Math.min(attachments.imageLimits.maxImageBytes, attachments.imageLimits.maxMessageImageBytes)
+  const data = await files.fs.readBytes(target, exec.signal, byteCap)
+  const mediaType = declared ?? sniffImageMediaType(data)
+  if (mediaType === undefined) {
+    throw new ImageInputError(
+      `cannot read "${target.displayPath}": the file content is not a supported image format; read_image accepts PNG/JPEG/WebP/GIF`,
+      'IMAGE_UNSUPPORTED_FORMAT',
+    )
+  }
+  if (declared === undefined) assertDeploymentAccepts(attachments, mediaType, target.displayPath)
+  // Persist before returning: the image block must reference a durably
+  // committed object by the time the tool/result event is appended.
+  let ref: ImageAttachmentRef
+  try {
+    ref = await attachments.saveImage({ data, mediaType, name: basename(target.displayPath) })
+  } catch (error: unknown) {
+    throw saveFailure(error, attachments, {
+      displayPath: target.displayPath, extension, mediaType, sniffed: declared === undefined,
+    })
+  }
+  ctx.emit('fs/observed', target, { kind: 'present', version: info.version }, exec)
+  return { path: files.fs.processPath(target), image: imageReadValue(ref) }
+}
+
+/** Derive a display file name from the final URL path, decoding percent escapes when possible. */
+function imageNameFromUrl(finalUrl: string): string | undefined {
+  const pathname = new URL(finalUrl).pathname
+  const encoded = pathname.slice(pathname.lastIndexOf('/') + 1)
+  if (encoded === '') return undefined
+  try {
+    return decodeURIComponent(encoded)
+  } catch (_error: unknown) {
+    // Invalid percent escapes keep the raw path segment as the display name.
+    return encoded
+  }
+}
+
+/** Read one image from a public HTTP(S) URL through the SSRF-safe downloader. */
+async function readImageFromUrl(
+  ctx: Context,
+  exec: ToolRunContext,
+  requestedUrl: string,
+  options: ReadImageToolOptions,
+): Promise<ImageReadValue> {
+  validateImageUrl(requestedUrl)
+  const attachments = ctx.get('attachments')
+  if (attachments === undefined) {
+    throw new ToolContextUnavailableError(`cannot read "${requestedUrl}" as an image: no attachment service is mounted`)
+  }
+  await assertImageCapableRoute(ctx, exec, requestedUrl)
+  const byteCap = Math.min(attachments.imageLimits.maxImageBytes, attachments.imageLimits.maxMessageImageBytes)
+  const fetched = await fetchImageUrl(requestedUrl, {
+    maxBytes: byteCap,
+    timeoutMs: options.urlTimeoutMs,
+    maxRedirects: options.urlMaxRedirects,
+    userAgent: options.urlUserAgent,
+  }, exec.signal)
+  const mediaType = sniffImageMediaType(fetched.bytes)
+  if (mediaType === undefined) {
+    throw new ImageInputError(
+      `cannot read image URL "${fetched.finalUrl}": content is not a supported image format; read_image accepts PNG/JPEG/WebP/GIF`,
+      'IMAGE_UNSUPPORTED_FORMAT',
+    )
+  }
+  assertDeploymentAccepts(attachments, mediaType, fetched.finalUrl)
+  const name = imageNameFromUrl(fetched.finalUrl)
+  let ref: ImageAttachmentRef
+  try {
+    ref = await attachments.saveImage({ data: fetched.bytes, mediaType, ...name === undefined ? {} : { name } })
+  } catch (error: unknown) {
+    throw saveFailure(error, attachments, {
+      displayPath: fetched.finalUrl, extension: extname(name ?? '').toLowerCase(), mediaType, sniffed: true,
+    })
+  }
+  return { path: fetched.finalUrl, image: imageReadValue(ref) }
+}
+
+/** Validate the source arguments and dispatch to the file or URL reader. */
+async function executeImageRead(
+  ctx: Context,
+  selection: CallFileSelection,
+  args: ReadImageArgs,
+  exec: ToolRunContext,
+  options: ReadImageToolOptions,
+): Promise<ImageReadValue> {
+  const filePath = typeof args.file_path === 'string' ? args.file_path : undefined
+  const url = typeof args.url === 'string' ? args.url : undefined
+  if (url !== undefined) {
+    if (!options.allowUrl) throw new ToolArgsError(['url is not enabled by this deployment; provide file_path'])
+    if (filePath !== undefined) throw new ToolArgsError(['provide exactly one of file_path or url'])
+    if (url.trim().length === 0) throw new ToolArgsError(['url must be a non-empty string'])
+    return await readImageFromUrl(ctx, exec, url, options)
+  }
+  if (filePath === undefined) throw new ToolArgsError(['provide one of file_path or url'])
+  if (filePath.trim().length === 0) throw new ToolArgsError(['file_path must be a non-empty string'])
+  return await readImageFromFile(ctx, selection, exec, filePath)
+}
+
+/** Pure display: a generic card in the read family, with a follow-along file location for file reads. */
+function presentImageCall(args: ReadImageArgs): GenericCallView {
+  if (typeof args.file_path === 'string') {
+    return {
+      card: 'generic',
+      title: `Read image ${args.file_path}`,
+      kind: 'read',
+      locations: [{ path: args.file_path }],
+    }
+  }
+  return {
+    card: 'generic',
+    title: typeof args.url === 'string' ? `Read image ${args.url}` : 'Read image',
+    kind: 'read',
+  }
+}
+
+/** Build the `read_image` definition around the shared output and execution contract. */
+function createReadImageTool<S extends ParameterSchemaSpec>(
+  parameters: S,
+  description: string,
+  execute: (args: InferArgs<S>, exec: ToolRunContext) => Promise<ImageReadValue>,
+  presentCall: (args: InferArgs<S>) => GenericCallView,
+): ToolDefinition {
+  return defineTool({
     name: 'read_image',
-    description: 'Read a PNG/JPEG/WebP/GIF file and return the image itself. '
-      + 'Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.',
-    parameters: {
-      file_path: { type: 'string', required: true, description: 'Path to the image file, resolved by the filesystem backend.' },
-    },
+    description,
+    parameters,
     output: {
       schema: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          path: { type: 'string', required: true, description: 'Canonical absolute path in the filesystem execution world.' },
+          path: { type: 'string', required: true, description: 'Canonical absolute path in the filesystem execution world, or the final URL for a URL read.' },
           image: IMAGE_VALUE_SCHEMA,
         },
       },
       render: (_args, value) => imageReadContent(value),
-      // Persist the resolved path only. The attachment reference is NOT copied
+      // Persist the resolved path or final URL only. The attachment reference is NOT copied
       // here: the settled `content` already carries the image block with the
       // complete reference, so a second copy would keep two records of one fact —
       // and a `tools/post-execute` hook that legitimately replaces the content
@@ -317,82 +500,41 @@ export function applyReadImageTool(ctx: Context, selection: CallFileSelection): 
       presentationMeta: (_args, value) => ({ path: value.path }),
     },
     // Content-addressed attachment writes are idempotent, so concurrent reads
-    // of the same file cannot conflict.
+    // of the same file or URL cannot conflict.
     isConcurrencySafe: () => true,
     host: 'bound',
-    async execute(args, exec) {
-      if (args.file_path.trim().length === 0) throw new ToolArgsError(['file_path must be a non-empty string'])
+    execute,
+    presentCall,
+  })
+}
 
-      // Every pre-read gate runs before any filesystem I/O so a refusal never
-      // leaks partial reads or attachment writes. An extension-less path
-      // declares no format, so only its format and deployment media-type
-      // checks wait for the bytes.
-      const extension = extname(args.file_path).toLowerCase()
-      const declared = imageMediaTypeForPath(args.file_path)
-      if (declared === undefined && extension !== '') {
-        throw new ImageInputError(
-          `cannot read "${args.file_path}": the ${extension} extension does not declare a supported image format; read_image accepts PNG/JPEG/WebP/GIF files, including extension-less files in those formats`,
-          'IMAGE_UNSUPPORTED_FORMAT',
-        )
-      }
-      const attachments = ctx.get('attachments')
-      if (attachments === undefined) {
-        throw new ToolContextUnavailableError(`cannot read "${args.file_path}" as an image: no attachment service is mounted`)
-      }
-      if (declared !== undefined) assertDeploymentAccepts(attachments, declared, args.file_path)
-      await assertImageCapableRoute(ctx, exec, args.file_path)
-
-      const files = await selection.files(exec)
-      const { target, info } = await resolveRegularReadTarget(ctx, files, exec, args.file_path)
-
-      // The tool result is one message carrying one image, so the per-message
-      // aggregate bound applies beside the per-image bound.
-      const byteCap = Math.min(attachments.imageLimits.maxImageBytes, attachments.imageLimits.maxMessageImageBytes)
-      const data = await files.fs.readBytes(target, exec.signal, byteCap)
-      const mediaType = declared ?? sniffImageMediaType(data)
-      if (mediaType === undefined) {
-        throw new ImageInputError(
-          `cannot read "${target.displayPath}": the file content is not a supported image format; read_image accepts PNG/JPEG/WebP/GIF`,
-          'IMAGE_UNSUPPORTED_FORMAT',
-        )
-      }
-      if (declared === undefined) assertDeploymentAccepts(attachments, mediaType, target.displayPath)
-      // Persist before returning: the image block must reference a durably
-      // committed object by the time the tool/result event is appended.
-      let ref: ImageAttachmentRef
-      try {
-        ref = await attachments.saveImage({ data, mediaType, name: basename(target.displayPath) })
-      } catch (error: unknown) {
-        throw saveFailure(error, attachments, {
-          displayPath: target.displayPath, extension, mediaType, sniffed: declared === undefined,
-        })
-      }
-      ctx.emit('fs/observed', target, { kind: 'present', version: info.version }, exec)
-      const value: ImageReadValue = {
-        path: files.fs.processPath(target),
-        image: {
-          attachmentId: ref.attachmentId,
-          mediaType: ref.mediaType,
-          bytes: ref.bytes,
-          width: ref.width,
-          height: ref.height,
-          ...ref.name === undefined ? {} : { name: ref.name },
-          ...ref.originalDimensions === undefined ? {} : {
-            originalDimensions: { ...ref.originalDimensions },
-          },
-        },
-      }
-      return value
-    },
-    // Pure display: a generic card in the read family with a follow-along
-    // location on the image file.
-    presentCall(args): GenericCallView {
-      return {
-        card: 'generic',
-        title: `Read image ${args.file_path}`,
-        kind: 'read',
-        locations: [{ path: args.file_path }],
-      }
-    },
-  }))
+/**
+ * Register the `read_image` tool into the given context. The composing plugin
+ * owns the attachments gate: `src/index.ts` calls this inside
+ * `ctx.inject(['attachments'], …)` so the tool exists only while a durable
+ * store is mounted. Execution still re-checks `ctx.get('attachments')` for
+ * direct callers and gates on the calling route's declared image input.
+ * @param ctx - the registration scope; execution uses the optional
+ *   `attachments`/`llm` services.
+ * @param selection - the plugin's selection of each call's files.
+ * @param options - resolved URL-source options for this tool registration.
+ */
+export function applyReadImageTool(ctx: Context, selection: CallFileSelection, options: ReadImageToolOptions): void {
+  if (options.allowUrl) {
+    ctx.tools.register(createReadImageTool(
+      URL_SOURCE_PARAMETERS,
+      'Read a PNG/JPEG/WebP/GIF file or public http(s) image URL and return the image itself. '
+        + 'Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.',
+      async (args, exec) => await executeImageRead(ctx, selection, args, exec, options),
+      presentImageCall,
+    ))
+    return
+  }
+  ctx.tools.register(createReadImageTool(
+    FILE_ONLY_PARAMETERS,
+    'Read a PNG/JPEG/WebP/GIF file and return the image itself. '
+      + 'Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.',
+    async (args, exec) => await executeImageRead(ctx, selection, args, exec, options),
+    presentImageCall,
+  ))
 }

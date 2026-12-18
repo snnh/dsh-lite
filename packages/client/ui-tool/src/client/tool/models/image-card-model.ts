@@ -13,7 +13,7 @@ import { parsedToolCall } from './raw-tool-call.ts'
  * it nor derives a path from it.
  */
 export interface ImageCardModel {
-  /** The resolved path as recorded, unshortened; the row summary already shows the short form. */
+  /** The resolved path or final URL as recorded, unshortened; the row summary already shows the short form. */
   path: string
   /** The durable images this result returned, in result order. */
   images: readonly { readonly attachment: ImageAttachmentRef }[]
@@ -29,11 +29,12 @@ export interface ImageCardModel {
 /**
  * The persisted `presentationMeta` this card reads: the resolved display path only
  * (the value `read_image` persisted from its target's display path, not the
- * author-typed `file_path` argument).
+ * author-typed `file_path` or `url` argument; a URL read persists the final URL
+ * after redirects).
  *
  * Root calls persist it; a nested call (a read_image dispatched from inside
  * run_code) settles without `meta`, so the card falls back to the call's own
- * `file_path` argument for the path.
+ * `file_path` or `url` argument for the path.
  *
  * The attachment reference deliberately does NOT come from here. The settled
  * `content` already carries the image block with its complete reference, so
@@ -76,7 +77,7 @@ function isImageMediaType(value: string): value is ImageMediaType {
  * Narrow the persisted metadata, defensively. Every field arrives unvalidated on
  * replay (an obsolete or hand-edited log reaches here), so any mismatch declines
  * to the generic card rather than throwing. An absent `meta` (a nested call
- * persists none) leaves the path to the call's own `file_path` argument.
+ * persists none) leaves the path to the call's own `file_path` or `url` argument.
  *
  * The attachment id is checked for existence only: it is opaque and
  * provider-owned, and consumers must not parse that representation, so
@@ -188,7 +189,7 @@ function fullyRendered(content: readonly unknown[]): boolean {
  * returns, so a running `read_image` has none and this returns null for it.
  * Both root and nested calls settle as ToolResultNode. Historical nested
  * records without presentation metadata fall back to the call's own
- * `file_path` argument for the path.
+ * `file_path` or `url` argument for the path.
  * @param block - running or settled Tool block.
  * @returns the image-card props, or null for the generic path.
  */
@@ -198,14 +199,17 @@ export function imageCardModel(block: ToolCallBlock): ImageCardModel | null {
   if (!('kind' in block) || block.isError) return null
   const call = parsedToolCall(block)
   if (call?.name !== 'read_image') return null
-  const { file_path: filePath } = call.args
-  if (typeof filePath !== 'string' || filePath.trim() === '') return null
+  const filePath = typeof call.args.file_path === 'string' && call.args.file_path.trim() !== '' ? call.args.file_path : undefined
+  const url = typeof call.args.url === 'string' && call.args.url.trim() !== '' ? call.args.url : undefined
+  if (filePath !== undefined && url !== undefined) return null
+  const argPath = filePath ?? url
+  if (argPath === undefined) return null
   // Historical nested records without metadata use the authored file_path
-  // for the path. A root call with missing or malformed meta
+  // or url for the path. A root call with missing or malformed meta
   // declines — malformed tool data falls back to the generic card, which shows
   // the flattened content rather than an author-typed path.
   const metaPath = imageMeta(block.meta)?.path
-  const path = metaPath ?? (block.parentCallId !== undefined ? filePath : null)
+  const path = metaPath ?? (block.parentCallId !== undefined ? argPath : null)
   if (path === null) return null
   // The card renders only text and image blocks; a block of any other type must
   // not be silently hidden, so the whole card declines to the generic form.
@@ -221,4 +225,35 @@ export function imageCardModel(block: ToolCallBlock): ImageCardModel | null {
     images: refs.map(ref => ({ attachment: ref })),
     extraText: extraTexts(block.content),
   }
+}
+
+/**
+ * Return a string only when it parses to an http(s) URL.
+ * @param value - unvalidated argument value.
+ * @returns the original string for an http(s) URL, otherwise undefined.
+ */
+function httpUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const { protocol } = new URL(value)
+    return protocol === 'http:' || protocol === 'https:' ? value : undefined
+  } catch {
+    // An unparsable URL stays plain summary text.
+    return undefined
+  }
+}
+
+/**
+ * Read the openable URL of a read_image call from its arguments.
+ * @param block - preparing, running, or settled Tool block.
+ * @returns the http(s) URL, or undefined for another tool, protocol, or unparsable argument.
+ */
+export function readImageHref(block: ToolCallBlock): string | undefined {
+  if (!('kind' in block) && block.phase === 'preparing') {
+    if (block.name !== 'read_image') return undefined
+    const url = block.args.complete('url') ? block.args.text('url') : undefined
+    return block.args.complete('url') ? httpUrl(url) : undefined
+  }
+  const call = parsedToolCall(block)
+  return call?.name === 'read_image' ? httpUrl(call.args.url) : undefined
 }

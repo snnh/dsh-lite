@@ -1464,7 +1464,7 @@ Desktop 标准模式、创造模式和 SDK profile 提供一个只读运行时�
 
 ### `read_image`
 
-读取 PNG/JPEG/WebP/GIF 文件并返回图像本身。大图会自动缩小；不要为了查看图片而安装图片库或创建缩略图。
+读取 PNG/JPEG/WebP/GIF 文件或公共 http(s) 图片 URL 并返回图像本身。大图会自动缩小；不要为了查看图片而安装图片库或创建缩略图。
 
 ```json
 {
@@ -1472,12 +1472,13 @@ Desktop 标准模式、创造模式和 SDK profile 提供一个只读运行时�
   "properties": {
     "file_path": {
       "type": "string",
-      "description": "Path to the image file, resolved by the filesystem backend."
+      "description": "Path to the image file, resolved by the filesystem backend. Provide exactly one of file_path or url."
+    },
+    "url": {
+      "type": "string",
+      "description": "Public http(s) URL of an image to download. Provide exactly one of file_path or url."
     }
-  },
-  "required": [
-    "file_path"
-  ]
+  }
 }
 ```
 

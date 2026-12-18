@@ -158,9 +158,38 @@ describe('tool-call-model', () => {
     expect(toolRowModel('read', result({ call: { name: 'read', argsRaw: '{"path":"src/a.ts"}' } })).filePath).toBe('src/a.ts')
     expect(toolRowModel('write', result({ call: { name: 'write', argsRaw: '{"file_path":"src/a.ts"}' } })).filePath).toBe('src/a.ts')
     expect(toolRowModel('edit', result({ call: { name: 'edit', argsRaw: '{"file_path":"src/a.ts"}' } })).filePath).toBe('src/a.ts')
+    expect(toolRowModel('read_image', running({ name: 'read_image', argsRaw: '{"file_path":"/w/shots/card.png"}' })))
+      .toMatchObject({ summary: '/w/shots/card.png', filePath: '/w/shots/card.png' })
     expect(toolRowModel('web_fetch', running({ name: 'web_fetch', argsRaw: '{"url":"https://example.com"}' })).filePath)
       .toBeUndefined()
     expect(toolRowModel('bash', running()).filePath).toBeUndefined()
+  })
+
+  it('shows a read_image URL as its summary without exposing it as a file path', () => {
+    const argsRaw = '{"url":"https://example.com/shots/card.png"}'
+    for (const block of [
+      running({ name: 'read_image', argsRaw }),
+      result({ call: { name: 'read_image', argsRaw }, meta: { path: 'https://cdn.example.com/card.png' } }),
+    ]) {
+      const model = toolRowModel('read_image', block)
+      expect(model.summary).toBe('https://example.com/shots/card.png')
+      expect(model.filePath).toBeUndefined()
+    }
+    const streamed = new PartialArguments()
+    streamed.append('{"url":"https://example.com/shots/')
+    const preparing = {
+      phase: 'preparing' as const, args: streamed, callId: 'c1', name: 'read_image',
+      turn: 1, step: 1, time: 1_000, subCalls: [],
+    }
+    expect(toolRowModel('read_image', preparing).summary).toBe('')
+    streamed.append('card.png"}')
+    expect(toolRowModel('read_image', preparing)).toMatchObject({
+      summary: 'https://example.com/shots/card.png', filePath: undefined,
+    })
+    // web_fetch keeps its own URL summary and non-openable behavior.
+    const fetch = toolRowModel('web_fetch', running({ name: 'web_fetch', argsRaw: '{"url":"https://example.com/page"}' }))
+    expect(fetch.summary).toBe('https://example.com/page')
+    expect(fetch.filePath).toBeUndefined()
   })
 
   it('displays workspace-rooted paths relative to the session cwd', () => {

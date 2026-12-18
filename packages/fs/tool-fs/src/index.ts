@@ -1,6 +1,7 @@
 /**
- * Model-facing read, read_image, write, edit, and apply_patch tools over `ctx.fs`. This package owns schemas, validation,
- * read windows, formatting, and observation events, never a concrete provider. An optional
+ * Model-facing read, read_image, write, edit, and apply_patch tools over `ctx.fs`; URL-backed `read_image` calls use
+ * the validated public downloader instead of the filesystem. This package owns schemas, validation, read windows,
+ * formatting, and observation events, never a concrete provider. An optional
  * event policy supplies mutation guards; without one the tools use unconditional provider calls.
  * A call bound to a non-local execution host uses that host's files through the optional
  * `ctx.execHosts` service instead of `ctx.fs` (`ExecHostFiles` from `@deepseek-ai/dsh-fs-exec-host`).
@@ -16,6 +17,7 @@ import { applyWriteTool } from './write.ts'
 import { applyApplyPatchTool } from './apply-patch.ts'
 import { applyEditTool } from './edit.ts'
 import { applyReadImageTool } from './read-image.ts'
+import { DEFAULT_IMAGE_URL_USER_AGENT } from './image-url.ts'
 import { READ_MAX_BYTES, READ_MAX_LINE_LENGTH } from './read-render.ts'
 import { FsSandboxController } from './sandbox.ts'
 import { CallFileSelection } from './exec-host.ts'
@@ -32,6 +34,14 @@ export interface Config {
   read?: boolean
   /** Register `read_image` while an attachment store is mounted. Defaults to true. */
   readImage?: boolean
+  /** Accept public HTTP(S) image URLs on `read_image` in addition to files. Defaults to true. */
+  readImageUrl?: boolean
+  /** Total download timeout for one `read_image` URL in milliseconds. */
+  readImageUrlTimeoutMs?: number
+  /** Maximum redirect hops followed for one `read_image` URL. */
+  readImageUrlMaxRedirects?: number
+  /** `User-Agent` header sent for `read_image` URL downloads. */
+  readImageUrlUserAgent?: string
   /** Register `write` and its guidance. Defaults to true. */
   write?: boolean
   /** Register `edit` and its guidance. Defaults to true. */
@@ -51,6 +61,10 @@ export interface Config {
 export const Config: z<Config> = z.object({
   read: z.boolean().default(true),
   readImage: z.boolean().default(true),
+  readImageUrl: z.boolean().default(true),
+  readImageUrlTimeoutMs: z.number().default(30_000),
+  readImageUrlMaxRedirects: z.number().default(5),
+  readImageUrlUserAgent: z.string().default(DEFAULT_IMAGE_URL_USER_AGENT),
   write: z.boolean().default(true),
   edit: z.boolean().default(true),
   applyPatch: z.boolean(),
@@ -78,6 +92,23 @@ function assertPositiveInteger(name: string, value: number): void {
   }
 }
 
+/** A download deadline must be a positive finite number within Node's timer range. */
+function assertTimeout(name: string, value: number): void {
+  if (!Number.isFinite(value) || value <= 0) throw /* plain-error: load-time configuration validation */ new Error(`tool-fs: ${name} must be a positive finite number`)
+  if (value > 2_147_483_647) throw /* plain-error: load-time configuration validation */ new Error(`tool-fs: ${name} must be no greater than 2147483647`)
+}
+
+/** A redirect cap is a non-negative integer. */
+function assertNonNegativeInteger(name: string, value: number): void {
+  if (!Number.isInteger(value) || value < 0) throw /* plain-error: load-time configuration validation */ new Error(`tool-fs: ${name} must be a non-negative integer`)
+}
+
+/** HTTP header values must be non-empty single-line strings. */
+function assertHeaderValue(name: string, value: string): void {
+  if (value.trim().length === 0) throw /* plain-error: load-time configuration validation */ new Error(`tool-fs: ${name} must be a non-empty string`)
+  if (/[\r\n]/u.test(value)) throw /* plain-error: load-time configuration validation */ new Error(`tool-fs: ${name} must not contain line breaks`)
+}
+
 /** Register the selected filesystem tools; `read_image` additionally requires a mounted attachment store. */
 export function apply(ctx: Context, config: Config): void {
   // schemastery (Config) has already filled every defaulted field.
@@ -86,6 +117,9 @@ export function apply(ctx: Context, config: Config): void {
   assertPositiveInteger('readMaxLineLength', resolved.readMaxLineLength)
   assertPositiveInteger('readMaxBytes', resolved.readMaxBytes)
   assertPositiveInteger('readStreamMinSize', resolved.readStreamMinSize)
+  assertTimeout('readImageUrlTimeoutMs', resolved.readImageUrlTimeoutMs)
+  assertNonNegativeInteger('readImageUrlMaxRedirects', resolved.readImageUrlMaxRedirects)
+  assertHeaderValue('readImageUrlUserAgent', resolved.readImageUrlUserAgent)
   const selection = new CallFileSelection(ctx)
   if (resolved.read) {
     applyReadTool(ctx, {
@@ -100,7 +134,12 @@ export function apply(ctx: Context, config: Config): void {
   // registers; the execute body keeps a defensive re-check for direct callers.
   if (resolved.readImage) {
     ctx.inject(['attachments'], (imageCtx) => {
-      applyReadImageTool(imageCtx, selection)
+      applyReadImageTool(imageCtx, selection, {
+        allowUrl: resolved.readImageUrl,
+        urlTimeoutMs: resolved.readImageUrlTimeoutMs,
+        urlMaxRedirects: resolved.readImageUrlMaxRedirects,
+        urlUserAgent: resolved.readImageUrlUserAgent,
+      })
     })
   }
   // One escalation API shared by the mutating tools: advertisement gating,

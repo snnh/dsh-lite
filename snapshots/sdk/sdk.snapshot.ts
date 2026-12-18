@@ -245,7 +245,7 @@ const SDK_ASSERTIONS: Readonly<Record<string, SdkAssertions>> = {
   },
   'minimal-image-compaction': {
     expectedFinalResponse: 'MINIMAL_IMAGE_OK',
-    expectedTools: { bash: ['command'], read_image: ['file_path'] },
+    expectedTools: { bash: ['command'], read_image: [] },
   },
   'session-title-stability': { waitForProviderTitle: true },
   'dynamic-tool-updates': {

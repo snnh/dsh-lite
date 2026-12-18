@@ -28,7 +28,7 @@ import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import type { AttachmentId, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ToolImagesOwnerProps, ToolTreeProps } from '../src/client/contract/slots.ts'
-import { imageCardModel } from '../src/client/tool/models/image-card-model.ts'
+import { imageCardModel, readImageHref } from '../src/client/tool/models/image-card-model.ts'
 import { ReadImageRow, readImageToolview } from '../src/client/tool/toolviews/read-image-row.tsx'
 
 afterEach(cleanup)
@@ -39,6 +39,9 @@ const ARGS = '{"file_path":"shots/card.png"}'
 
 /** The envelope read_image writes beside its image block. */
 const ENVELOPE = '<path>shots/card.png</path>\n<type>image</type>\n<content>\nimage/png image, 1496x260 px, 24588 bytes\n</content>'
+const URL_ARGS = '{"url":"https://example.com/shots/card.png"}'
+const URL_FINAL = 'https://cdn.example.com/final/card.png'
+const URL_ENVELOPE = `<path>${URL_FINAL}</path>\n<type>image</type>\n<content>\nimage/png image, 1496x260 px, 24588 bytes\n</content>`
 
 /** The durable reference read_image persists through presentationMeta. */
 const sampleImage: ImageAttachmentRef = {
@@ -88,6 +91,17 @@ const settled = (over?: Partial<ToolResultNode>): ToolResultNode => {
   }
 }
 
+/** A settled URL read whose envelope names the final URL after redirects. */
+const settledUrl = (over?: Partial<ToolResultNode>): ToolResultNode => settled({
+  call: { name: 'read_image', argsRaw: URL_ARGS },
+  meta: { path: URL_FINAL },
+  content: [
+    { type: 'text', text: URL_ENVELOPE },
+    { type: 'image', attachment: sampleImage },
+  ],
+  ...over,
+})
+
 /**
  * A renderSlot stub standing in for the attachment presentation plugin's
  * `tool.call.images` gallery. The owner is the real `ToolImagesOwnerProps` —
@@ -118,6 +132,21 @@ describe('imageCardModel', () => {
       images: [{ attachment: sampleImage }],
       extraText: null,
     })
+  })
+
+  it('derives a URL card from the final URL in metadata over the call argument', () => {
+    expect(imageCardModel(settledUrl())).toEqual({
+      path: URL_FINAL,
+      images: [{ attachment: sampleImage }],
+      extraText: null,
+    })
+  })
+
+  it('falls back to the read_image url argument only for a nested call without metadata', () => {
+    const nested = imageCardModel(settledUrl({ parentCallId: 'parent', meta: undefined }))
+    expect(nested?.path).toBe('https://example.com/shots/card.png')
+    expect(nested?.images).toEqual([{ attachment: sampleImage }])
+    expect(imageCardModel(settledUrl({ meta: undefined }))).toBeNull()
   })
 
   it('omits an absent display name rather than carrying undefined through', () => {
@@ -262,6 +291,40 @@ describe('imageCardModel', () => {
   it('declines a call head that is not read_image', () => {
     expect(imageCardModel(settled({ call: { name: 'read', argsRaw: ARGS } }))).toBeNull()
     expect(imageCardModel(settled({ call: { name: 'read_image', argsRaw: '{"file_path":"  "}' } }))).toBeNull()
+    expect(imageCardModel(settled({ call: { name: 'read_image', argsRaw: '{}' } }))).toBeNull()
+    expect(imageCardModel(settled({ call: { name: 'read_image', argsRaw: '{"file_path":"a.png","url":"https://example.com/a.png"}' } }))).toBeNull()
+    expect(imageCardModel(settled({ call: { name: 'read_image', argsRaw: '{"url":"  "}' } }))).toBeNull()
+    expect(imageCardModel(settled({ call: { name: 'read_image', argsRaw: '{"url":7}' } }))).toBeNull()
+  })
+})
+
+describe('readImageHref', () => {
+  it('returns only an http(s) read_image URL', () => {
+    expect(readImageHref(settledUrl())).toBe('https://example.com/shots/card.png')
+    expect(readImageHref(running({ name: 'read_image', argsRaw: '{"url":"http://a.test/x.png"}' })))
+      .toBe('http://a.test/x.png')
+    expect(readImageHref(settledUrl({ call: { name: 'read_image', argsRaw: '{"url":"javascript:alert(1)"}' } })))
+      .toBeUndefined()
+    expect(readImageHref(settledUrl({ call: { name: 'read_image', argsRaw: '{"url":"not a url"}' } })))
+      .toBeUndefined()
+    expect(readImageHref(settledUrl({ call: { name: 'read_image', argsRaw: '{"url":1}' } }))).toBeUndefined()
+    expect(readImageHref(settledUrl({ call: { name: 'read_image', argsRaw: '{"file_path":"shots/card.png"}' } })))
+      .toBeUndefined()
+    expect(readImageHref(settledUrl({ call: { name: 'read', argsRaw: '{"url":"https://example.com/a.png"}' } })))
+      .toBeUndefined()
+    expect(readImageHref(settledUrl({ call: null }))).toBeUndefined()
+  })
+
+  it('exposes a preparing URL only once its string argument completes', () => {
+    const args = new PartialArguments()
+    args.append('{"url":"https://example.com/shots/')
+    const preparing = {
+      phase: 'preparing' as const, args, callId: 'c1', name: 'read_image',
+      turn: 1, step: 1, time: 1_000, subCalls: [],
+    }
+    expect(readImageHref(preparing)).toBeUndefined()
+    args.append('card.png"}')
+    expect(readImageHref(preparing)).toBe('https://example.com/shots/card.png')
   })
 })
 
@@ -303,6 +366,63 @@ describe('ReadImageRow keyed toolview', () => {
     expect(openFile).toHaveBeenCalledWith('shots/card.png')
   })
 
+  it('renders a URL read as a safe external link with a URL menu and no file opener', () => {
+    const open = vi.fn()
+    const openFile = vi.fn()
+    const url = 'https://example.com/shots/card.png'
+    const view = render(<ReadImageRow
+      {...rowProps(settledUrl(), stubRenderSlot())}
+      openFile={openFile}
+      useContextMenu={contextMenuHook(open)}
+    />)
+    const link = view.getByRole('link', { name: url })
+    expect(link.getAttribute('href')).toBe(url)
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(view.container.querySelector('button[class*="fileLink"]')).toBeNull()
+    // jsdom does not implement navigation; cancel it after the row's handlers run.
+    link.addEventListener('click', (event) => { event.preventDefault() })
+    fireEvent.click(link)
+    expect(openFile).not.toHaveBeenCalled()
+    fireEvent.contextMenu(link, { clientX: 12, clientY: 34 })
+    expect(open).toHaveBeenCalledWith(
+      { kind: 'url', value: { sessionId: SID, url } },
+      { x: 12, y: 34 },
+    )
+  })
+
+  it('keeps a file_path read as an openable file with a file context menu', () => {
+    const open = vi.fn()
+    const openFile = vi.fn()
+    const view = render(<ReadImageRow
+      {...rowProps(settled(), stubRenderSlot())}
+      openFile={openFile}
+      useContextMenu={contextMenuHook(open)}
+    />)
+    expect(view.queryByRole('link')).toBeNull()
+    const file = view.container.querySelector('button[class*="fileLink"]')!
+    fireEvent.contextMenu(file, { clientX: 5, clientY: 6 })
+    expect(open).toHaveBeenCalledWith(
+      { kind: 'file', value: { sessionId: SID, path: 'shots/card.png' } },
+      { x: 5, y: 6 },
+    )
+    fireEvent.click(file)
+    expect(openFile).toHaveBeenCalledWith('shots/card.png')
+  })
+
+  it('keeps a non-http URL as plain summary text without a link or file opener', () => {
+    const openFile = vi.fn()
+    const view = render(<ReadImageRow
+      {...rowProps(settled({
+        call: { name: 'read_image', argsRaw: '{"url":"javascript:alert(1)"}' },
+        meta: { path: 'javascript:alert(1)' },
+      }), stubRenderSlot())}
+      openFile={openFile}
+    />)
+    expect(view.queryByRole('link')).toBeNull()
+    expect(view.container.querySelector('button[class*="fileLink"]')).toBeNull()
+  })
+
   it('expands to the image, dispatched through the tool-owned image slot', () => {
     const renderSlot = stubRenderSlot()
     const view = render(<ReadImageRow {...rowProps(settled(), renderSlot)} />)
@@ -334,6 +454,12 @@ describe('ReadImageRow keyed toolview', () => {
     toggleRow(view)
     const lines = [...view.container.querySelectorAll('[class*="imageMeta"] > div')].map(line => line.textContent)
     expect(lines).toEqual(['/w/app/shots/card.png', '1496x260px，24588 字节'])
+  })
+
+  it('shows the final URL once under a URL image card', () => {
+    const view = render(<ReadImageRow {...rowProps(settledUrl(), stubRenderSlot())} />)
+    toggleRow(view)
+    expect(view.container.querySelector('[class*="imageMeta"]')?.textContent).toContain(URL_FINAL)
   })
 
   it('names the original size of a downscaled image', () => {

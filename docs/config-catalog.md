@@ -5786,6 +5786,14 @@ export interface Config {
   read?: boolean
   /** Register `read_image` while an attachment store is mounted. Defaults to true. */
   readImage?: boolean
+  /** Accept public HTTP(S) image URLs on `read_image` in addition to files. Defaults to true. */
+  readImageUrl?: boolean
+  /** Total download timeout for one `read_image` URL in milliseconds. */
+  readImageUrlTimeoutMs?: number
+  /** Maximum redirect hops followed for one `read_image` URL. */
+  readImageUrlMaxRedirects?: number
+  /** `User-Agent` header sent for `read_image` URL downloads. */
+  readImageUrlUserAgent?: string
   /** Register `write` and its guidance. Defaults to true. */
   write?: boolean
   /** Register `edit` and its guidance. Defaults to true. */

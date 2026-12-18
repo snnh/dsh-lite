@@ -19,7 +19,7 @@
 
 import { toolFileInject } from '../file-menu.ts'
 import type { Context } from '@deepseek-ai/cordis'
-import { imageCardModel } from '../models/image-card-model.ts'
+import { imageCardModel, readImageHref } from '../models/image-card-model.ts'
 import { readFamilyRow, type ReadImageRowProps } from './read-family-row.tsx'
 import { CONVERSATION_NS as NS } from '../../locale.ts'
 
@@ -35,6 +35,7 @@ export function ReadImageRow(props: ReadImageRowProps) {
     image: imageCardModel(block),
     renderSlot,
     loadImage,
+    href: readImageHref(block),
   }, getTriggerProps)
 }
 

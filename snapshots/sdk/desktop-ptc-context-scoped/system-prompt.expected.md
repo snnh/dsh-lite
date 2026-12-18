@@ -222,10 +222,12 @@ interface ToolArgsMap {
     /** Maximum number of lines to return. Defaults to 2000. */
     limit?: number;
   } & Record<string, JsonValue>;
-  /** Read a PNG/JPEG/WebP/GIF file and return the image itself. Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image. */
+  /** Read a PNG/JPEG/WebP/GIF file or public http(s) image URL and return the image itself. Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image. */
   read_image: {
-    /** Path to the image file, resolved by the filesystem backend. */
-    file_path: string;
+    /** Path to the image file, resolved by the filesystem backend. Provide exactly one of file_path or url. */
+    file_path?: string;
+    /** Public http(s) URL of an image to download. Provide exactly one of file_path or url. */
+    url?: string;
   } & Record<string, JsonValue>;
   /** Create a scheduled task. At each occurrence of rrule, prompt is delivered to the target session as a scheduled message from the user. The result includes the task id and the next occurrence as scheduledAt in UTC and scheduledAtLocal in the zone of rrule. After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash. */
   schedule_create: {

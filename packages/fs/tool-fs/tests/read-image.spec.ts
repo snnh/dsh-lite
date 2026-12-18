@@ -13,8 +13,11 @@ import { executeToolFixture, executeModelToolFixture } from '@deepseek-ai/dsh-to
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { IncomingMessage, Server, ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -35,6 +38,8 @@ import * as ToolFs from '@deepseek-ai/dsh-tool-fs'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { buildHost, callIn, mountExecHost } from './exec-host-daemon.ts'
 import { CallFileSelection } from '../src/exec-host.ts'
+import { ImageInputError } from '../src/image-error.ts'
+import type { ImageUrlFetchDependencies } from '../src/image-url.ts'
 import {
   applyReadImageTool,
   formatImageReadOutput,
@@ -42,6 +47,34 @@ import {
   imageRefFromValue,
   sniffImageMediaType,
 } from '../src/read-image.ts'
+
+type ImageUrlModule = typeof import('../src/image-url.ts')
+type FetchImageUrl = ImageUrlModule['fetchImageUrl']
+
+/** Mutable seam letting URL tool tests inject local-fixture transport dependencies. */
+type ImageUrlMockImpl = (
+  url: string,
+  limits: Parameters<FetchImageUrl>[1],
+  signal?: AbortSignal,
+  actual?: ImageUrlModule,
+) => ReturnType<FetchImageUrl>
+
+const imageUrlMock = vi.hoisted<{
+  impl?: ImageUrlMockImpl | undefined
+  actual?: ImageUrlModule | undefined
+}>(() => ({}))
+
+vi.mock('../src/image-url.ts', async (importOriginal) => {
+  const actual = await importOriginal<ImageUrlModule>()
+  imageUrlMock.actual = actual
+  return {
+    ...actual,
+    fetchImageUrl: (url: string, limits: Parameters<FetchImageUrl>[1], signal?: AbortSignal) => {
+      if (imageUrlMock.impl !== undefined) return imageUrlMock.impl(url, limits, signal, actual)
+      return actual.fetchImageUrl(url, limits, signal)
+    },
+  }
+})
 
 /** 1x1 red PNG (valid signature, IHDR, IDAT). */
 const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64')
@@ -51,6 +84,12 @@ const PNG_3X3 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAIAAADZSiLoAAAAEEl
 const GIF_1X1 = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
 
 const testToolSignal = new AbortController().signal
+
+/** Resolve test hostnames to the local fixture server and allow its loopback address. */
+const LOCAL_IMAGE_URL_DEPS: ImageUrlFetchDependencies = {
+  lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+  isAddressAllowed: () => true,
+}
 
 /** Exact-route fake adapter; `stream` is unreachable in these tests. */
 class CatalogAdapter extends LlmAdapter {
@@ -101,9 +140,38 @@ beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'dsh-read-image-home-'))
 })
 afterEach(async () => {
+  imageUrlMock.impl = undefined
   await rm(dir, { recursive: true, force: true })
   await rm(home, { recursive: true, force: true })
 })
+
+/** Route tool-level URL reads through the real downloader against a local fixture. */
+function useLocalImageFetch(): void {
+  const actual = imageUrlMock.actual
+  if (actual === undefined) throw new Error('image-url module not initialized')
+  imageUrlMock.impl = (url, limits, signal) => actual.fetchImageUrl(url, limits, signal, LOCAL_IMAGE_URL_DEPS)
+}
+
+async function startImageServer(
+  handler: (request: IncomingMessage, response: ServerResponse) => void,
+): Promise<{ port: number; server: Server }> {
+  const server = createServer(handler)
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      resolve()
+    })
+  })
+  onTestFinished(async () => {
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => {
+      server.close(() => {
+        resolve()
+      })
+    })
+  })
+  return { port: (server.address() as AddressInfo).port, server }
+}
 
 interface SetupOptions {
   toolFs?: ToolFs.Config
@@ -638,7 +706,9 @@ describe('argument and service preconditions', () => {
   it('defensively refuses execution without an attachment service', async () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup({ attachments: false })
-    applyReadImageTool(ctx, new CallFileSelection(ctx))
+    applyReadImageTool(ctx, new CallFileSelection(ctx), {
+      allowUrl: true, urlTimeoutMs: 30_000, urlMaxRedirects: 5, urlUserAgent: 'test-agent',
+    })
     const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('no attachment service is mounted')
@@ -1071,5 +1141,161 @@ describe('image result presentation', () => {
     expect(image?.attachment.width).toBe(1)
     expect(image?.attachment.height).toBe(1)
     expect(image?.attachment.attachmentId).toMatch(/^sha256:/u)
+  })
+})
+
+describe('URL source', () => {
+  it('downloads a public URL image, follows redirects, and records the final URL', async () => {
+    const seen: Parameters<FetchImageUrl>[1][] = []
+    const { port } = await startImageServer((request, response) => {
+      if (request.url === '/start') {
+        response.writeHead(302, { location: '/assets/cat.png' })
+        response.end()
+        return
+      }
+      response.writeHead(200, { 'content-type': 'image/png', 'content-length': PNG_1X1.length })
+      response.end(PNG_1X1)
+    })
+    const actual = imageUrlMock.actual
+    if (actual === undefined) throw new Error('image-url module not initialized')
+    imageUrlMock.impl = (url, limits, signal) => {
+      seen.push(limits)
+      return actual.fetchImageUrl(url, limits, signal, LOCAL_IMAGE_URL_DEPS)
+    }
+    const ctx = await setup({
+      toolFs: { readImageUrlTimeoutMs: 1234, readImageUrlMaxRedirects: 2, readImageUrlUserAgent: 'custom-agent/1.0' },
+    })
+    const observed: string[] = []
+    ctx.on('fs/observed', target => void observed.push(target.displayPath))
+
+    const result = await readImage(ctx, { url: `http://images.test:${port}/start` }, agentOn('vision-model'))
+    const finalUrl = `http://images.test:${port}/assets/cat.png`
+    expect(result.isError).toBe(false)
+    expect(result.meta).toEqual({ path: finalUrl })
+    expect(result.content).toHaveLength(2)
+    const image = result.content[1] as { type: string; attachment: ImageAttachmentRef }
+    expect(image.type).toBe('image')
+    expect(image.attachment.mediaType).toBe('image/png')
+    expect(image.attachment.name).toBe('cat.png')
+    expect(image.attachment.attachmentId).toMatch(/^sha256:[0-9a-f]{64}$/)
+    expect(text(result)).toBe(formatImageReadOutput(finalUrl, {
+      attachmentId: image.attachment.attachmentId,
+      mediaType: 'image/png',
+      bytes: PNG_1X1.length,
+      width: 1,
+      height: 1,
+    }))
+    expect(observed).toEqual([])
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ timeoutMs: 1234, maxRedirects: 2, userAgent: 'custom-agent/1.0' })
+    expect(seen[0]?.maxBytes).toBeGreaterThan(0)
+    const stored = await mountedStore(ctx).readImage(image.attachment)
+    expect(Buffer.from(stored.data)).toEqual(PNG_1X1)
+  })
+
+  it('rejects mutually exclusive, missing, or empty source arguments without downloading', async () => {
+    let fetched = 0
+    imageUrlMock.impl = () => {
+      fetched += 1
+      return Promise.reject(new Error('argument validation must finish before fetching'))
+    }
+    const ctx = await setup()
+    const both = await readImage(ctx, { file_path: 'red.png', url: 'https://example.com/a.png' }, agentOn('vision-model'))
+    expect(both.isError).toBe(true)
+    expect(text(both)).toContain('provide exactly one of file_path or url')
+    expect(both.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
+
+    const neither = await readImage(ctx, {}, agentOn('vision-model'))
+    expect(neither.isError).toBe(true)
+    expect(text(neither)).toContain('provide one of file_path or url')
+    expect(neither.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
+
+    const empty = await readImage(ctx, { url: '   ' }, agentOn('vision-model'))
+    expect(empty.isError).toBe(true)
+    expect(text(empty)).toContain('url must be a non-empty string')
+    expect(empty.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
+    expect(fetched).toBe(0)
+  })
+
+  it('checks the image route before downloading a URL', async () => {
+    let fetched = 0
+    imageUrlMock.impl = () => {
+      fetched += 1
+      return Promise.reject(new Error('route gate must finish before fetching'))
+    }
+    const ctx = await setup()
+    const result = await readImage(ctx, { url: 'https://example.com/a.png' }, agentOn('text-model'))
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('does not declare image input')
+    expect(result.error?.info).toEqual({ name: 'ImageInputError', code: 'MODEL_DOES_NOT_SUPPORT_IMAGES' })
+    expect(fetched).toBe(0)
+  })
+
+  it('disables URL sources when configured while keeping file reads', async () => {
+    let fetched = 0
+    imageUrlMock.impl = () => {
+      fetched += 1
+      return Promise.reject(new Error('disabled URL source must not download'))
+    }
+    await writeFile(join(dir, 'red.png'), PNG_1X1)
+    const ctx = await setup({ toolFs: { readImageUrl: false } })
+    const schema = ctx.tools.getAll().find(tool => tool.name === 'read_image')
+    expect(Object.keys(schema?.parameters.properties as Record<string, unknown>)).toEqual(['file_path'])
+    expect(schema?.parameters).toHaveProperty('required', ['file_path'])
+
+    const missingFile = await readImage(ctx, { url: 'https://example.com/a.png' }, agentOn('vision-model'))
+    expect(missingFile.isError).toBe(true)
+    expect(text(missingFile)).toContain('missing required property "file_path"')
+    expect(missingFile.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
+
+    const urlResult = await readImage(ctx, { file_path: 'red.png', url: 'https://example.com/a.png' }, agentOn('vision-model'))
+    expect(urlResult.isError).toBe(true)
+    expect(text(urlResult)).toContain('url is not enabled by this deployment; provide file_path')
+    expect(urlResult.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
+    expect(fetched).toBe(0)
+
+    const fileResult = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+    expect(fileResult.isError).toBe(false)
+  })
+
+  it('refuses downloaded bytes that are not a supported image format', async () => {
+    const { port } = await startImageServer((_request, response) => {
+      const body = Buffer.from('plain text, not an image')
+      response.writeHead(200, { 'content-type': 'image/png', 'content-length': body.length })
+      response.end(body)
+    })
+    useLocalImageFetch()
+    const ctx = await setup()
+    const result = await readImage(ctx, { url: `http://images.test:${port}/fake.png` }, agentOn('vision-model'))
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(`cannot read image URL "http://images.test:${port}/fake.png": content is not a supported image format`)
+    expect(result.error?.info).toEqual({ name: 'ImageInputError', code: 'IMAGE_UNSUPPORTED_FORMAT' })
+  })
+
+  it('propagates a structured download refusal', async () => {
+    imageUrlMock.impl = () => Promise.reject(new ImageInputError(
+      'cannot read image URL "https://example.com/a.png": local or private network addresses are not allowed',
+      'IMAGE_URL_BLOCKED',
+    ))
+    const ctx = await setup()
+    const result = await readImage(ctx, { url: 'https://example.com/a.png' }, agentOn('vision-model'))
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('local or private network addresses are not allowed')
+    expect(result.error?.info).toEqual({ name: 'ImageInputError', code: 'IMAGE_URL_BLOCKED' })
+  })
+
+  it('advertises URL sources and presents URL calls without a file location', async () => {
+    const ctx = await setup()
+    const tool = ctx.tools.get('read_image')
+    expect(Object.keys(tool?.parameters.properties as Record<string, unknown>)).toEqual(['file_path', 'url'])
+    expect(tool?.parameters).not.toHaveProperty('required')
+    expect(tool?.presentCall?.({ url: 'https://example.com/a.png' })).toEqual({
+      card: 'generic',
+      title: 'Read image https://example.com/a.png',
+      kind: 'read',
+    })
+    expect(new ToolExecutionPipeline(ctx, { get: (name, scope) => ctx.tools.get(name, scope) }).executionMode({
+      signal: testToolSignal, callId: brandString<ToolCallId>('img-url-parallel'), name: 'read_image', arguments: { url: 'https://example.com/a.png' },
+    })).toEqual({ kind: 'parallel' })
   })
 })

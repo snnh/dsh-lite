@@ -182,7 +182,7 @@ describe('registration', () => {
     }
   })
 
-  it.each([{ read: 'false' }, { readImage: 1 }, { write: [] }, { edit: {} }, { applyPatch: 'true' }])('rejects non-boolean switches at configuration parsing: %j', async (config) => {
+  it.each([{ read: 'false' }, { readImage: 1 }, { readImageUrl: 'true' }, { write: [] }, { edit: {} }, { applyPatch: 'true' }])('rejects non-boolean switches at configuration parsing: %j', async (config) => {
     expect((await ToolFs.Config['~standard'].validate(config)).issues).toBeDefined()
   })
 
@@ -923,6 +923,27 @@ describe('read caps are plugin config', () => {
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(FakeFs)
     await expect(ctx.plugin(ToolFs, config)).rejects.toThrow(new RegExp(`tool-fs: ${name} must be a positive integer`))
+  })
+
+  it.each([
+    ['readImageUrlTimeoutMs', { readImageUrlTimeoutMs: 0 }, 'must be a positive finite number'],
+    ['readImageUrlTimeoutMs', { readImageUrlTimeoutMs: Number.NaN }, 'must be a positive finite number'],
+    ['readImageUrlTimeoutMs', { readImageUrlTimeoutMs: 2_147_483_648 }, 'must be no greater than 2147483647'],
+    ['readImageUrlMaxRedirects', { readImageUrlMaxRedirects: -1 }, 'must be a non-negative integer'],
+    ['readImageUrlMaxRedirects', { readImageUrlMaxRedirects: 1.5 }, 'must be a non-negative integer'],
+    ['readImageUrlUserAgent', { readImageUrlUserAgent: '   ' }, 'must be a non-empty string'],
+    ['readImageUrlUserAgent', { readImageUrlUserAgent: 'bad\nagent' }, 'must not contain line breaks'],
+  ] as const)('rejects invalid %s at load', async (name, config, message) => {
+    const ctx = new Context()
+    provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistry)
+    await ctx.plugin(FakeFs)
+    await expect(ctx.plugin(ToolFs, config)).rejects.toThrow(new RegExp(`tool-fs: ${name} ${message}`))
+    await ctx.fiber.dispose()
   })
 
   it('has no default export (namespace plugin export shape)', () => {

@@ -49,8 +49,8 @@ const TOOL_VARIANTS: Record<string, ToolRowVariant> = {
   // with its own title from TOOL_TITLE_KEYS, not the generic `others` row.
   pwsh: 'bash',
   read: 'read',
-  // read_image is a single-file read: the same browse icon and the same openable
-  // path summary (FILE_PATH_VARIANTS covers `read`), with its own title key below.
+  // read_image is a single-file or URL read: the same browse icon and the same
+  // summary (FILE_PATH_VARIANTS covers `read`), with its own title key below.
   // Left unclassified it falls to `others`, which titles the row generically and
   // derives no filePath — so the path the row advertises as openable never is.
   read_image: 'read',
@@ -292,7 +292,7 @@ function deriveSummary(variant: ToolRowVariant, argsRaw: string): string {
   return firstLine(argsRaw)
 }
 
-/** Path keys only — never `url` (web_fetch lands on the read variant). */
+/** Path keys only — never `url` (web_fetch and read_image URLs land on the read variant). */
 const FILE_PATH_KEYS = ['path', 'file_path'] as const
 
 /** File-tool variants whose summary may be an openable workspace path. */
@@ -300,17 +300,27 @@ const FILE_PATH_VARIANTS: ReadonlySet<ToolRowVariant> = new Set(['read', 'write'
 
 /**
  * Summary material read the same way at every stage from the argument view: a
- * complete `file_path` for file tools, otherwise the `description` text so far.
+ * complete `file_path` for file tools, a complete `url` for read_image,
+ * otherwise the `description` text so far.
  * Empty when the view carries neither, so the caller falls back to the raw text.
  */
 function argumentSummary(
-  variant: ToolRowVariant, args: ToolArgs, cwd?: string, home?: string,
+  toolName: string, variant: ToolRowVariant, args: ToolArgs, cwd?: string, home?: string,
 ): { summary: string; filePath: string | undefined } {
   if (FILE_PATH_VARIANTS.has(variant)) {
     const path = args.complete('file_path') ? args.text('file_path') : undefined
     // Decoding text can discover an invalid escape and make complete() false.
     const filePath = path !== undefined && path !== '' && args.complete('file_path') ? firstLine(path) : undefined
-    return { summary: filePath === undefined ? '' : abbreviateHomePath(relativizeToCwd(filePath, cwd), home), filePath }
+    if (filePath !== undefined) {
+      return { summary: abbreviateHomePath(relativizeToCwd(filePath, cwd), home), filePath }
+    }
+    // read_image also accepts a URL target; it shows as the summary but never as an openable file path.
+    if (toolName === 'read_image') {
+      const url = args.complete('url') ? args.text('url') : undefined
+      const urlSummary = url !== undefined && url !== '' && args.complete('url') ? firstLine(url) : undefined
+      if (urlSummary !== undefined) return { summary: urlSummary, filePath: undefined }
+    }
+    return { summary: '', filePath: undefined }
   }
   const description = args.text('description')
   return { summary: description === undefined ? '' : firstLine(description), filePath: undefined }
@@ -405,7 +415,7 @@ export function toolRowModel(
   const stopped = done && typeof block.meta === 'object' && block.meta !== null
     && !Array.isArray(block.meta) && (block.meta as Record<string, unknown>).stopped === true
   const patch = toolName === 'apply_patch' ? patchSummary(block.args, cwd, home) : undefined
-  const primary = patch ?? argumentSummary(variant, block.args, cwd, home)
+  const primary = patch ?? argumentSummary(toolName, variant, block.args, cwd, home)
   const argumentPath = primary.filePath ?? (argsRaw === null ? undefined : deriveFilePath(variant, argsRaw))
   const recordedPath = done ? recordedAbsolutePath(block.meta, 'path') : undefined
   const usableArgumentPath = (path: string) => isAbsoluteWorkspacePath(path)

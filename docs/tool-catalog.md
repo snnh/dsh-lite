@@ -1458,7 +1458,7 @@ Source: [`packages/fs/tool-fs/src/index.ts`](../packages/fs/tool-fs/src/index.ts
 
 ### `read_image`
 
-Read a PNG/JPEG/WebP/GIF file and return the image itself. Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.
+Read a PNG/JPEG/WebP/GIF file or public http(s) image URL and return the image itself. Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.
 
 ```json
 {
@@ -1466,12 +1466,13 @@ Read a PNG/JPEG/WebP/GIF file and return the image itself. Large images are down
   "properties": {
     "file_path": {
       "type": "string",
-      "description": "Path to the image file, resolved by the filesystem backend."
+      "description": "Path to the image file, resolved by the filesystem backend. Provide exactly one of file_path or url."
+    },
+    "url": {
+      "type": "string",
+      "description": "Public http(s) URL of an image to download. Provide exactly one of file_path or url."
     }
-  },
-  "required": [
-    "file_path"
-  ]
+  }
 }
 ```
 
