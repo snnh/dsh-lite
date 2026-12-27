@@ -39,9 +39,14 @@ export interface MarkdownFence {
   closed: boolean
 }
 
+const MARKDOWN_OPTIONS = {
+  extensions: [gfm()],
+  mdastExtensions: [gfmFromMarkdown()],
+}
+
 /** Parse GitHub-flavored Markdown with the repository's standard extensions. */
 export function parseMarkdown(source: string): Nodes {
-  return fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
+  return fromMarkdown(source, MARKDOWN_OPTIONS)
 }
 
 /**

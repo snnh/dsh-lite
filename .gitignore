@@ -58,3 +58,6 @@ native/system/test/bin/
 /Heap.*.heapsnapshot
 /report.*.json
 /review-*.html
+
+# Local agent workspace and memory; never committed or pushed.
+.owc/

@@ -22,6 +22,31 @@ import type {
 } from './types.ts'
 
 export { codePointLength, DEFAULTS, PRUNE_MARKER, resolveConfig } from './config.ts'
+
+/** UTF-16 index of the code-point boundary after `count` code points. */
+function codePointBoundary(text: string, count: number): number {
+  if (count <= 0) return 0
+  let units = 0
+  let points = 0
+  while (units < text.length && points < count) {
+    const code = text.charCodeAt(units)
+    if (code >= 0xd800 && code <= 0xdbff && units + 1 < text.length) {
+      const next = text.charCodeAt(units + 1)
+      units += next >= 0xdc00 && next <= 0xdfff ? 2 : 1
+    } else {
+      units++
+    }
+    points++
+  }
+  return units
+}
+
+/** Copy one code-point range so retained slices do not pin the original block text. */
+function copiedCodePointSlice(text: string, start: number, end: number): string {
+  const startUnit = codePointBoundary(text, start)
+  const endUnit = codePointBoundary(text, end)
+  return startUnit >= endUnit ? '' : Array.from(text.slice(startUnit, endUnit)).join('')
+}
 export type {
   PrunedEntry,
   PruneResult,
@@ -102,17 +127,17 @@ export class ToolResultPruner extends Service {
         continue
       }
 
-      const points = Array.from(block.text)
+      const blockPoints = codePointLength(block.text)
       const blockStart = consumed
-      const blockEnd = blockStart + points.length
-      const headEnd = Math.min(points.length, Math.max(0, removedStart - blockStart))
-      const tailStart = Math.min(points.length, Math.max(0, removedEnd - blockStart))
+      const blockEnd = blockStart + blockPoints
+      const headEnd = Math.min(blockPoints, Math.max(0, removedStart - blockStart))
+      const tailStart = Math.min(blockPoints, Math.max(0, removedEnd - blockStart))
       const intersectsRemoved = blockStart < removedEnd && blockEnd > removedStart
       const marker = intersectsRemoved && !markerInserted ? PRUNE_MARKER : ''
       if (marker.length > 0) markerInserted = true
-      const text = points.slice(0, headEnd).join('')
+      const text = copiedCodePointSlice(block.text, 0, headEnd)
         + marker
-        + points.slice(tailStart).join('')
+        + copiedCodePointSlice(block.text, tailStart, blockPoints)
       if (text.length > 0) pruned.push({ ...block, text })
       consumed = blockEnd
     }

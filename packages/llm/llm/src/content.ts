@@ -258,6 +258,9 @@ export function projectOffloadedImages(
   messages: readonly RequestMessage[],
   placeholder: (ref: ImageAttachmentRef) => string,
 ): readonly RequestMessage[] {
+  if (!messages.some(message => message.content.some(block => block.type === 'image' && block.offloaded === true))) {
+    return messages
+  }
   return messages.map((message) => {
     const content = replaceOffloadedImages(message.content, placeholder)
     return content === message.content ? message : { ...message, content }
@@ -435,8 +438,12 @@ export function projectToolUpdates(
 
   const unchanged = projectedMessages.length === messages.length
     && projectedMessages.every((message, index) => message === messages[index])
+  const declared = [...declarations.values()]
+  const toolsUnchanged = tools !== undefined
+    && declared.length === tools.length
+    && declared.every((tool, index) => tool === tools[index])
   return {
     messages: unchanged ? messages : projectedMessages,
-    tools: [...declarations.values()],
+    tools: toolsUnchanged ? tools : declared,
   }
 }

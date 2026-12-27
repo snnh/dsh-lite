@@ -1028,6 +1028,11 @@ export class LlmRuntime extends TypertRemoteService {
 
   /** Remove replay state whose historical route is owned by another adapter. */
   private forAdapter(options: GenerateOptions, adapter: LlmAdapter): GenerateOptions {
+    const needsRewrite = options.messages.some(message =>
+      message.role === 'assistant'
+      && message.source.replayState !== undefined
+      && this.adapters.get(message.source.provider)?.adapter !== adapter)
+    if (!needsRewrite) return options
     const messages: RequestMessage[] = options.messages.map((message) => {
       if (message.role !== 'assistant') return message
       const source = message.source

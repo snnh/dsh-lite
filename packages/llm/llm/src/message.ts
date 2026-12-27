@@ -152,9 +152,9 @@ export const CONTEXT_SUMMARY_MAX_CHARS = 120
  * @returns the account, ellipsized when it exceeds the bound.
  */
 export function boundContextSummary(summary: string): string {
-  return summary.length <= CONTEXT_SUMMARY_MAX_CHARS
-    ? summary
-    : `${summary.slice(0, CONTEXT_SUMMARY_MAX_CHARS - 1)}…`
+  if (summary.length <= CONTEXT_SUMMARY_MAX_CHARS) return summary
+  // Copy the bounded prefix so the durable summary does not retain a large caller string.
+  return `${Array.from(summary.slice(0, CONTEXT_SUMMARY_MAX_CHARS - 1)).join('')}…`
 }
 
 /** Any known message source, derived from {@link MessageSourceMap}; switch on `kind` and fall through unknowns (merge-extensible). */

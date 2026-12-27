@@ -52,17 +52,56 @@ function contentText(content: readonly ContentBlock[], fileText: FileText): stri
   return parts.join('\n').trim()
 }
 
+/** Count Unicode code points without materializing a code-point array. */
+function codePointLength(text: string): number {
+  let count = 0
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index++
+    }
+    count++
+  }
+  return count
+}
+
+/** UTF-16 index of the code-point boundary after `count` code points. */
+function codePointBoundary(text: string, count: number): number {
+  if (count <= 0) return 0
+  let units = 0
+  let points = 0
+  while (units < text.length && points < count) {
+    const code = text.charCodeAt(units)
+    if (code >= 0xd800 && code <= 0xdbff && units + 1 < text.length) {
+      const next = text.charCodeAt(units + 1)
+      units += next >= 0xdc00 && next <= 0xdfff ? 2 : 1
+    } else {
+      units++
+    }
+    points++
+  }
+  return units
+}
+
+/** Copy one code-point range so retained slices do not pin the original text. */
+function copiedCodePointSlice(text: string, start: number, end: number): string {
+  const startUnit = codePointBoundary(text, start)
+  const endUnit = codePointBoundary(text, end)
+  return startUnit >= endUnit ? '' : Array.from(text.slice(startUnit, endUnit)).join('')
+}
+
 /**
  * `text` with its middle replaced by the count of omitted characters when it
  * holds more than `limits.thresholdChars` Unicode code points.
  */
 function cutMiddle(text: string, limits: ToolResultLimits): string {
   if (text.length <= limits.thresholdChars) return text
-  const points = Array.from(text)
-  if (points.length <= limits.thresholdChars) return text
-  const head = points.slice(0, limits.headChars).join('')
-  const tail = points.slice(points.length - limits.tailChars).join('')
-  return `${head}\n[... ${points.length - limits.headChars - limits.tailChars} characters omitted ...]\n${tail}`
+  const points = codePointLength(text)
+  if (points <= limits.thresholdChars) return text
+  const head = copiedCodePointSlice(text, 0, limits.headChars)
+  const tail = copiedCodePointSlice(text, points - limits.tailChars, points)
+  return `${head}\n[... ${points - limits.headChars - limits.tailChars} characters omitted ...]\n${tail}`
 }
 
 /**

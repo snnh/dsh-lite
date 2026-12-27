@@ -589,11 +589,12 @@ export class Session implements SessionInterface {
       this.derivedNodes = 0
       this.derivedGeneration = generation
     }
-    for (const seq of nodes.slice(this.derivedNodes)) {
+    const previousDerivedNodes = this.derivedNodes
+    for (let index = previousDerivedNodes; index < nodes.length; index++) {
       // Surface sequences are built from this.log — seq is always a valid
       // index by construction. The non-null assertion expresses that invariant.
       // oxlint-disable-next-line typescript/no-non-null-assertion
-      const msg = this.deriveEventMessage(this.log[seq]!)
+      const msg = this.deriveEventMessage(this.log[nodes[index]!]!)
       // A surface node is one of the five message-producing types, but an
       // empty-content assistant/message (a max-tokens step that hosts only
       // usage) derives to null and must not enter the transcript.

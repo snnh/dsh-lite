@@ -7,6 +7,7 @@ import {
   ciWorkerEnvironment,
   collectDescendants,
   defaultConcurrency,
+  directScriptInvocation,
   formatGateResultReason,
   gatesForMode,
   parsePidPpidLines,
@@ -1725,5 +1726,22 @@ describe('Windows tree termination', () => {
 
   it('terminates the root alone when no descendant was captured', () => {
     expect(taskkillArgs(100, [])).toEqual([['/PID', '100', '/T', '/F']])
+  })
+})
+
+
+describe('direct script gate invocation', () => {
+  it('maps simple tsx and node scripts to direct child processes', () => {
+    const tsx = directScriptInvocation('verify-repository-references')
+    expect(tsx?.command).toBe(process.execPath)
+    expect(tsx?.args[0]).toBe('--require')
+    expect(tsx?.args[1]).toMatch(/preflight\.cjs$/)
+    expect(tsx?.args[2]).toBe('--import')
+    expect(tsx?.args[3]).toMatch(/^file:\/\/.*tsx.*loader\.mjs$/)
+    expect(tsx?.args[4]).toBe('scripts/verify-repository-references.ts')
+    expect(directScriptInvocation('build')).toBeUndefined()
+    expect(directScriptInvocation('check:ci:bench')).toBeUndefined()
+    expect(directScriptInvocation('test:issue-management')?.command).toBe(process.execPath)
+    expect(directScriptInvocation('test:issue-management')?.args).toEqual(['.github/issue-management/policy.test.mjs'])
   })
 })

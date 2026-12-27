@@ -425,5 +425,8 @@ export function formatRetentionNotice(
 export function truncateWithoutSplittingSurrogatePair(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
   const capped = text.slice(0, maxChars)
-  return /[\uD800-\uDBFF]$/.test(capped) ? capped.slice(0, -1) : capped
+  const fixed = /[\uD800-\uDBFF]$/.test(capped) ? capped.slice(0, -1) : capped
+  // A V8 slice keeps its whole backing string alive; copy the retained prefix so
+  // a bounded tool result cannot pin a large provider/command output in memory.
+  return Array.from(fixed).join('')
 }

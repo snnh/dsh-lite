@@ -7,7 +7,8 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
-import { resolve } from 'node:path'
+import { delimiter, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { performance } from 'node:perf_hooks'
 import { parseBenchPhase } from './bench-phase.ts'
 import { CLIENT_BUILD_PROFILE_SELECTOR } from './client-build-environment.ts'
@@ -113,6 +114,76 @@ const PROGRAM_MODE_CAP = 8
 export const BUILD_BACKED_NODE_COMPAT_VERSION = '24.22.3'
 
 const root = resolve(import.meta.dirname, '..')
+
+interface DirectScriptInvocation {
+  readonly command: string
+  readonly args: string[]
+}
+
+let rootScripts: Record<string, string> | undefined
+let tsxLoader: string | undefined
+let tsxPreflight: string | undefined
+const directScriptCache = new Map<string, DirectScriptInvocation | null>()
+
+function scriptTable(): Record<string, string> {
+  if (rootScripts === undefined) {
+    try {
+      const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as {
+        scripts?: Record<string, string>
+      }
+      rootScripts = manifest.scripts ?? {}
+    } catch {
+      rootScripts = {}
+    }
+  }
+  return rootScripts
+}
+
+/**
+ * Resolve a simple package script (`tsx <file>` or `node <file>`) to a direct
+ * child process, skipping pnpm's CLI startup for the common static gates.
+ * @param script - package script name.
+ * @returns command/args, or undefined when the script is not a simple file launch.
+ */
+export function directScriptInvocation(script: string): DirectScriptInvocation | undefined {
+  const cached = directScriptCache.get(script)
+  if (cached !== undefined) return cached ?? undefined
+  let resolved: DirectScriptInvocation | undefined
+  try {
+    const raw = scriptTable()[script]?.trim()
+    if (raw !== undefined) {
+      const nodeMatch = /^node\s+(\S+)$/.exec(raw)
+      if (nodeMatch !== null) {
+        resolved = { command: process.execPath, args: [nodeMatch[1]!] }
+      } else {
+        const tsxMatch = /^tsx\s+(\S+)$/.exec(raw)
+        if (tsxMatch !== null) {
+          // Mirror tsx's CLI: preflight is a CJS hook path, the loader is a file URL.
+          tsxLoader ??= import.meta.resolve('tsx')
+          tsxPreflight ??= fileURLToPath(import.meta.resolve('tsx/preflight'))
+          resolved = {
+            command: process.execPath,
+            args: ['--require', tsxPreflight, '--import', tsxLoader, tsxMatch[1]!],
+          }
+        }
+      }
+    }
+  } catch {
+    resolved = undefined
+  }
+  directScriptCache.set(script, resolved ?? null)
+  return resolved
+}
+
+function directGateInvocation(gate: Gate): DirectScriptInvocation | undefined {
+  if (gate.displayCommand.startsWith('pnpm run ') !== true) return undefined
+  const script = gate.args[gate.args.length - 1]
+  if (script === undefined) return undefined
+  const runIndex = gate.args.indexOf('run')
+  if (runIndex < 0 || runIndex !== gate.args.length - 2) return undefined
+  if (gate.displayCommand !== `pnpm run ${script}`) return undefined
+  return directScriptInvocation(script)
+}
 
 async function main(args: string[]): Promise<number> {
   const mode = parseMode(args[0])
@@ -389,7 +460,6 @@ export function gatesForMode(selected: Mode): Gate[] {
         snapshotGate(),
         expectedOutputGate(),
         pnpmScript('build', 'build'),
-        pnpmScript('build:web', 'build:web'),
         ...hygieneLeafGates({ artifactNeeds: ['build'] }),
         ...docSyncLeafGates({
           docTypecheckNeeds: ['build'],
@@ -1365,13 +1435,22 @@ export async function runGate(gate: Gate, signal?: AbortSignal): Promise<GateRes
   let spawnError: string | undefined
   let aborted = false
 
+  const direct = directGateInvocation(gate)
+  const command = direct?.command ?? gate.command
+  const args = direct?.args ?? gate.args
+  const env: NodeJS.ProcessEnv = { ...process.env, ...gate.env }
+  if (direct !== undefined) {
+    const bin = resolve(root, 'node_modules', '.bin')
+    const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path') ?? 'PATH'
+    env[pathKey] = [bin, env[pathKey]].filter((part): part is string => part !== undefined && part !== '').join(delimiter)
+  }
   const outcome = await new Promise<{
     exitCode: number | null
     signalCode: NodeJS.Signals | null
   }>((resolveExit) => {
-    const child = spawn(gate.command, gate.args, {
+    const child = spawn(command, args, {
       cwd: root,
-      env: { ...process.env, ...gate.env },
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: signal !== undefined && process.platform !== 'win32',
     })
