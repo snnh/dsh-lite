@@ -640,7 +640,7 @@ importers:
         specifier: link:../../vendor/schemastery
         version: link:../../vendor/schemastery
       '@snnh/dsh-llm-service-lite':
-        specifier: ^0.5.1
+        specifier: 0.5.1
         version: 0.5.1(@deepseek-ai/cordis-plugin-loader@vendor+loader)(@deepseek-ai/cordis@vendor+cordis)(@deepseek-ai/dsh-attachment@0.3.0-rc.1(@deepseek-ai/cordis@vendor+cordis)(@deepseek-ai/dsh-error@0.3.0-rc.1(@deepseek-ai/cordis@vendor+cordis)))(@deepseek-ai/dsh-credentials@0.3.0-rc.1(@deepseek-ai/cordis@vendor+cordis)(@deepseek-ai/dsh-launch-environment@packages+util+launch-environment))(@deepseek-ai/dsh-error@0.3.0-rc.1(@deepseek-ai/cordis@vendor+cordis))(@deepseek-ai/dsh-launch-environment@packages+util+launch-environment)(@deepseek-ai/dsh-llm@packages+llm+llm)(@deepseek-ai/dsh-timeout@0.3.0-rc.1(@deepseek-ai/cordis@vendor+cordis))(yaml@2.9.0)
       commander:
         specifier: ^15.0.0

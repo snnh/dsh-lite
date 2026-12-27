@@ -10,8 +10,8 @@ import semver from 'semver'
  * versions the installation admits it on.
  */
 export const SHIPPED_PLUGIN_VERSION_EXEMPTIONS: Readonly<Record<string, readonly string[]>> = {
-  // The default Web profile mounts this community plugin; its peers name 0.3.0-rc.1 while this runtime is 0.3.0-rc.3.
-  '@snnh/dsh-llm-service-lite@0.5.1': ['0.3.0-rc.3'],
+  // The default Web profile mounts this community plugin; its peers name 0.3.0-rc.1 while this runtime is 0.3.0-rc.3 or 0.4.0-rc.1.
+  '@snnh/dsh-llm-service-lite@0.5.1': ['0.3.0-rc.3', '0.4.0-rc.1'],
 }
 
 /** Unmet dsh requirements and the exact plugin/runtime exemption decision. */

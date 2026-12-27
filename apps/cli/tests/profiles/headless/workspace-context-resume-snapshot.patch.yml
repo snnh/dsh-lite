@@ -11,6 +11,7 @@
 - id: agent-instructions
   config:
     maxBytes: 65536
+    refreshInstructions: true
 
 - id: session-persistence-jsonl
   config:

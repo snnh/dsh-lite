@@ -216,6 +216,16 @@ describe('exact-version exemptions', () => {
     expect(evaluatePluginCompatibility({ ...shipped, version: '0.5.2' }, {}, '0.3.0-rc.3')?.exempted).toBe(false)
     expect(evaluatePluginCompatibility(shipped, {}, '0.3.0-rc.4')?.exempted).toBe(false)
   })
+
+  it('keeps the shipped Web plugin exempt on the installed runtime', () => {
+    const runtime = getDshRuntimeVersion()
+    const shipped = {
+      name: '@snnh/dsh-llm-service-lite',
+      version: '0.5.1',
+      peerDependencies: { '@deepseek-ai/dsh-attachment': '0.3.0-rc.1' },
+    }
+    expect(evaluatePluginCompatibility(shipped, {}, runtime)?.exempted).toBe(true)
+  })
 })
 
 describe('compatibility warning', () => {

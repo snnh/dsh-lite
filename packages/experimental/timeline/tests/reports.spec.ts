@@ -662,6 +662,11 @@ describe('background summaries through a real agent loop', () => {
         message: 'Move reportReasoningEffort to config.reasoningEffort in the auxiliary-model-timeline-report entry.' }],
     })
   })
+  it.each(['reportProvider', 'reportModel'] as const)('rejects the retired %s field', (key) => {
+    expect(Config['~standard'].validate({ [key]: 'value' })).toMatchObject({
+      issues: [{ path: [key], message: `Move ${key} to config.model in the auxiliary-model-timeline-report entry.` }],
+    })
+  })
   it.each([
     [{ model: { provider: 'unavailable', model: 'summary' } }, 'unavailable'],
     [{ model: 'primary', reasoningEffort: 'unsupported' }, 'unsupported'],

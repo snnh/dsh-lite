@@ -18,6 +18,7 @@ import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { Context, FiberState } from '@deepseek-ai/cordis'
 import { AuxiliaryModel, type AuxiliarySlot } from '@deepseek-ai/dsh-auxiliary-model'
+import Schema from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-instructions'
 import {
@@ -152,6 +153,26 @@ interface ScopedPtcStart {
 export const name = 'experimental-auto-review'
 /** Complete host services required before Auto may be advertised. */
 export const inject = ['approval', 'llm', 'permissionPresets', 'sessions', 'tools', 'workingDirectory']
+
+/** Retired fork route fields now live on the auxiliary-model-auto-review row. */
+export const Config = Schema.object({})
+const standardConfig = Config['~standard']
+Object.defineProperty(Config, '~standard', {
+  value: {
+    ...standardConfig,
+    validate(value: unknown) {
+      if (typeof value === 'object' && value !== null) {
+        for (const key of ['provider', 'model', 'reasoningEffort'] as const) {
+          if (key in value) {
+            return { issues: [{ path: [key],
+              message: `Move ${key} to config.model/config.reasoningEffort in the auxiliary-model-auto-review entry.` }] }
+          }
+        }
+      }
+      return standardConfig.validate(value)
+    },
+  },
+})
 
 /** Return JSON text for one immutable logged value. */
 function json(value: unknown): string {

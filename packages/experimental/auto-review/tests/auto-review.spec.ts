@@ -2163,3 +2163,11 @@ describe('logged-fact failures', () => {
     expect(adapter.requests).toHaveLength(0)
   })
 })
+
+describe('retired fork reviewer route fields', () => {
+  it.each(['provider', 'model', 'reasoningEffort'] as const)('rejects %s and points to auxiliary-model-auto-review', (key) => {
+    expect(AutoReview.Config['~standard'].validate({ [key]: 'value' })).toMatchObject({
+      issues: [{ path: [key] }],
+    })
+  })
+})
