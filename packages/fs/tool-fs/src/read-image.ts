@@ -1,14 +1,9 @@
 /**
- * The model-facing `read_image` tool commits a PNG/JPEG/WebP/GIF file or downloads
- * a public HTTP(S) image URL. A path without a file extension is identified from
- * its file signature, while the attachment service's full decode stays
- * authoritative. File reads use the call's execution host (`ctx.fs` locally); URL
- * reads use the validated public downloader and never touch `ctx.fs`.
- *
- * The route gate is deliberately stricter than the host upload preflight. An
- * image-reading tool is useful only when the exact calling route can inspect
- * its result, so unknown capability refuses instead of relying on an adapter
- * failure after filesystem and attachment work.
+ * Read a PNG/JPEG/WebP/GIF file or a public HTTP(S) image URL. Signatures identify extensionless input but the
+ * attachment decoder makes the final format decision; the calling route must declare image input before any read,
+ * refusing unknown capability. File reads use the call's execution host (`ctx.fs` locally); URL reads use the
+ * validated public downloader and never touch `ctx.fs`.
+ * @see [Image read result](../README.md#image-read-result)
  * @module @deepseek-ai/dsh-tool-fs/src/read-image
  */
 

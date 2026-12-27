@@ -1,3 +1,4 @@
+import { AuxiliaryModel } from '@deepseek-ai/dsh-auxiliary-model'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Llm, { createSystemMessage, LlmAdapter, ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -46,6 +47,9 @@ async function setup() {
   ctx.llm.registerAdapter(['fixture'], adapter)
   const request: StoredRequest = { provider: 'fixture', model: 'summary', messages: [] }
   const input = {
+    slot: AuxiliaryModel.bindSlot(ctx, {
+      id: 'timeline-report', defaultModel: 'auxiliary', defaultEffort: 'inherit', notice: 'history', label: { en: 'Reports' },
+    }),
     draft: reportSchema.parse({
       id: 'report-fixture',
       level: 0,
@@ -106,13 +110,6 @@ describe('independent summary queries', () => {
     expect(
       question.text.endsWith(`Previous summary (for comparison only):\n${JSON.stringify(previous)}`),
     ).toBe(true)
-  })
-  it('uses a configured report provider and model instead of the captured session route', async () => {
-    const { ctx, input } = await setup()
-    input.settings.reportProvider = 'fixture'
-    input.settings.reportModel = 'reporter'
-    await summarizeReport(ctx.llm, input, new AbortController().signal)
-    expect(input.record.mock.calls[0]?.[0]).toMatchObject({ provider: 'fixture', model: 'reporter' })
   })
   it('sets the report language without changing the captured main prefix', async () => {
     const { ctx, input } = await setup()

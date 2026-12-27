@@ -17,7 +17,7 @@ declare module '@deepseek-ai/dsh-llm/types' {
 import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { Context, FiberState } from '@deepseek-ai/cordis'
-import Schema from '@deepseek-ai/schemastery'
+import { AuxiliaryModel, type AuxiliarySlot } from '@deepseek-ai/dsh-auxiliary-model'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-instructions'
 import {
@@ -25,7 +25,6 @@ import {
   type ContentBlock,
   type GenerateOptions,
   type MessageSource,
-  ReasoningEffortId,
   type RequestMessage,
   type StreamChunk,
   type ToolCallId,
@@ -153,33 +152,6 @@ interface ScopedPtcStart {
 export const name = 'experimental-auto-review'
 /** Complete host services required before Auto may be advertised. */
 export const inject = ['approval', 'llm', 'permissionPresets', 'sessions', 'tools', 'workingDirectory']
-
-/** Optional independent reviewer route; omission keeps the current Session route. */
-export interface Config {
-  /** LLM provider route for reviewer requests; set together with model. */
-  provider?: string
-  /** Reviewer model id; set together with provider. */
-  model?: string
-  /** Optional reasoning effort requested for the reviewer route. */
-  reasoningEffort?: string
-}
-
-/** Loader schema for the optional reviewer route. */
-export const Config: Schema<Partial<Config>, Config> = Schema.object({
-  provider: Schema.string().max(256).required(false)
-    .description('Optional LLM provider route for Auto review; set together with model.'),
-  model: Schema.string().max(256).required(false)
-    .description('Optional LLM model id for Auto review; set together with provider.'),
-  reasoningEffort: Schema.string().max(64).required(false)
-    .description('Optional reasoning effort id for the Auto review model.'),
-})
-
-/** Resolved reviewer route override. */
-interface ReviewRoute {
-  readonly provider: string
-  readonly model: string
-  readonly reasoningEffort?: string
-}
 
 /** Return JSON text for one immutable logged value. */
 function json(value: unknown): string {
@@ -436,7 +408,6 @@ function snapshotAutoReview(
   exec: ToolExecution,
   cwd: string,
   shown: ReadonlyMap<string, HistoricalToolSchema>,
-  route?: { readonly provider: string; readonly model: string },
 ): ReviewSnapshot {
   const { session } = agent
   // The reviewer's risk inputs are the whole action history: earlier native calls
@@ -447,7 +418,7 @@ function snapshotAutoReview(
   const events = session.snapshotEvents()
   const nodes = [...session.surface.nodes]
   const header = session.requestHeader()
-  if (header === undefined || (route === undefined && (header.config.provider.length === 0 || header.config.model.length === 0))) {
+  if (header === undefined || header.config.provider.length === 0 || header.config.model.length === 0) {
     throw new Error('auto-review: no complete request-header route is available')
   }
 
@@ -600,8 +571,8 @@ function snapshotAutoReview(
     pushCall('ptc-inner', pending.key, exec.name, json(currentPtcStart.event.data.arguments), pending.schema)
   }
   return deepFreeze({
-    provider: route?.provider ?? header.config.provider,
-    model: route?.model ?? header.config.model,
+    provider: header.config.provider,
+    model: header.config.model,
     cwd,
     history,
     pending,
@@ -700,34 +671,31 @@ async function readDecision(stream: AsyncIterable<StreamChunk>): Promise<AutoRev
   return parseDecision(final.text)
 }
 
-/** Review one frozen pending action with the fixed policy and current LLM route. */
+/** Review one frozen pending action with the fixed policy and selected review model. */
 async function classifyRisk(
   ctx: Context,
+  slot: AuxiliarySlot,
   agent: Agent,
   exec: ToolExecution,
   signal: AbortSignal,
   shown: ShownSchemas,
-  route?: ReviewRoute,
 ): Promise<AutoReviewDecision> {
   const cwd = await ctx.workingDirectory.ensure(agent, signal)
-  const snapshot = snapshotAutoReview(agent, exec, cwd, shown, route)
+  const snapshot = snapshotAutoReview(agent, exec, cwd, shown)
+  const { route, configure } = await slot.resolve({ provider: snapshot.provider, model: snapshot.model }, signal)
+  const prepared = await ctx.llm.prepareCall({ ...route, temperature: 0 }, signal, configure)
   shown.set(snapshot.pending.key, snapshot.pending.schema)
-  // This review prompt is sent only through ctx.llm.stream and never enters a Session log.
+  // The review prompt stays outside the Session log.
   // The Session id also supplies provider routing and request-extension identity.
   const options: GenerateOptions = deepFreeze({
-    provider: snapshot.provider,
-    model: snapshot.model,
-    ...(route?.reasoningEffort === undefined || route.reasoningEffort.length === 0
-      ? {}
-      : { reasoningEffort: ReasoningEffortId(route.reasoningEffort) }),
+    ...prepared.config,
     system: REVIEW_POLICY,
     messages: reviewMessages(snapshot),
-    temperature: 0,
     sessionId: agent.session.id,
     purpose: 'auto-review',
     signal,
   })
-  return readDecision(ctx.llm.stream(options))
+  return readDecision(prepared.stream(options))
 }
 
 /** Materialize the fixed model-facing final Auto denial plus optional UI detail. */
@@ -767,20 +735,16 @@ function failed(exec: ToolExecution, error: unknown): PreToolDecision {
 }
 
 /** Install the Auto preset and its review gate; preserve Session selection on application shutdown. */
-export function apply(ctx: Context, config: Config = {}): void {
-  const provider = (config.provider ?? '').trim()
-  const model = (config.model ?? '').trim()
-  if ((provider.length > 0) !== (model.length > 0)) {
-    throw new Error('auto-review: provider and model must be set together')
-  }
-  const reasoning = (config.reasoningEffort ?? '').trim()
-  const route: ReviewRoute | undefined = provider.length === 0 ? undefined : {
-    provider,
-    model,
-    ...(reasoning.length === 0 ? {} : { reasoningEffort: reasoning }),
-  }
+export function apply(ctx: Context): void {
   // Retain the injected service while this context drains on disposal.
   const permissionPresets = ctx.permissionPresets
+  const slot = AuxiliaryModel.bindSlot(ctx, {
+    id: 'auto-review', defaultModel: 'primary', defaultEffort: 'inherit', notice: 'fullAccess',
+    label: {
+      en: 'Auto review', zh: '自动审查', ja: '自動レビュー', de: 'Automatische Prüfung',
+      es: 'Revisión automática', fr: 'Vérification automatique', pt: 'Revisão automática', ru: 'Автопроверка',
+    },
+  })
   let accepting = true
   const active = new Set<Promise<void>>()
   const shownBySession = new WeakMap<Session, ShownSchemas>()
@@ -808,7 +772,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           shown = new Map()
           shownBySession.set(agent.session, shown)
         }
-        const review = await classifyRisk(ctx, agent, exec, signal, shown, route).then(
+        const review = await classifyRisk(ctx, slot, agent, exec, signal, shown).then(
           decision => ({ ok: true as const, decision }),
           (error: unknown) => ({ ok: false as const, error }),
         )

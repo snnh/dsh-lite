@@ -9,11 +9,12 @@
  * Plugin lifecycle reads use the optional `ctx.fs` provider, so providerless products mount it as
  * a no-op. While the Session's tool calls target a non-local execution host, the project chain
  * comes from that execution host's checkout through the optional `ctx.execHosts` service;
- * user-global files stay on `ctx.fs`. While the optional `ctx.toolExecHosts` service reports that
+ * user-global files stay on `ctx.fs`. While the optional `ctx.execHostPolicy` service reports that
  * the model can switch hosts, instruction headings name the host of their file. While it reports
  * that the model cannot switch hosts, that execution host is the agent's only machine, and its
  * home files follow this machine's in the same snapshot run.
  *
+ * @see [What the agent gets](../README.md#what-the-agent-gets)
  * @module @deepseek-ai/dsh-agent-instructions
  */
 
@@ -25,7 +26,7 @@ import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { ExecHostRegistry, ExecHostRunner } from '@deepseek-ai/dsh-exec-host'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
-import type {} from '@deepseek-ai/dsh-tool-exec-host'
+import type {} from '@deepseek-ai/dsh-exec-host-policy'
 import { Config, resolveConfig, workspaceBaselineIdentity, type ResolvedConfig } from './config.ts'
 import { executionHostHomeFiles, loadBaselineInstructionSet, type ExecutionHostFiles } from './files.ts'
 import { instructionContentSha1 } from './digest.ts'
@@ -119,10 +120,11 @@ async function loadConversationBaseline(
   const fileSystem = ctx.get('fs')
   if (fileSystem === undefined) return undefined
   const host = ctx.workingDirectory.host(agent.session)
-  const toolExecHosts = ctx.get('toolExecHosts')
+  const execHostPolicy = ctx.get('execHostPolicy')
+  const canSwitchHosts = execHostPolicy?.canSwitchHosts(agent.session)
   let hosts: InstructionHosts | undefined
-  if (toolExecHosts?.allowHostSwitch === true) {
-    hosts = { userGlobal: toolExecHosts.localAlias, project: host?.id ?? toolExecHosts.localAlias }
+  if (execHostPolicy !== undefined && canSwitchHosts === true) {
+    hosts = { userGlobal: execHostPolicy.localAlias, project: host?.id ?? execHostPolicy.localAlias }
   }
   const cwd = host === undefined ? await ctx.workingDirectory.ensure(agent, signal) : host.cwd
   const request: ProjectSnapshotRequest = {
@@ -145,7 +147,7 @@ async function loadConversationBaseline(
       if (remote === undefined) throw new Error('no execution host registry is loaded')
       const handle = remote.execHosts.handle(host.id)
       let homeFiles: string[] = []
-      if (toolExecHosts?.allowHostSwitch === false) {
+      if (canSwitchHosts === false) {
         const { home, platform } = await remote.execHosts.capabilities(handle, { signal })
         homeFiles = executionHostHomeFiles(home, platform)
       }
